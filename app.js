@@ -7,6 +7,7 @@ let state = { batches: [], rfBatches: [], inventory: [], orders: [], logs: [] };
 let isBusy = false;
 
 const ARCHIVE_STATUSES = ['Отменён', 'Возвращён', 'Отмена / Возврат'];
+const DEFAULT_SIZES = ['XS', 'S', 'M', 'L', 'XL', 'XXL'];
 
 const DEMO_INITIAL = {
   batches: [
@@ -14,7 +15,11 @@ const DEMO_INITIAL = {
       batch_id: 'B-001', date: '2026-12-15', name: 'Тестовая партия #1',
       model: 'Zip-худи Adidas Vintage', color: 'Чёрный', size_breakdown: 'M:2, L:3',
       qty: 5, price_cny: 120, cny_rate: 13.5, cargo_cost: 25, cargo_currency: 'USD',
-      usd_rate: 95, rf_delivery: 625, total_cost_rub: 11100, unit_cost_rub: 2220, note: '1688 тест'
+      usd_rate: 95, rf_delivery: 625, total_cost_rub: 11100, unit_cost_rub: 2220, note: '1688 тест',
+      items_json: JSON.stringify([{
+        model: 'Zip-худи Adidas Vintage', color: 'Чёрный', price_cny: 120,
+        sizes: [{ size: 'M', qty: 2 }, { size: 'L', qty: 3 }], unit_cost_rub: 2220
+      }])
     }
   ],
   rfBatches: [],
@@ -26,7 +31,7 @@ const DEMO_INITIAL = {
     {
       order_id: 'ORD-0001', date: '2026-12-16 14:20', sku: 'SKU-002',
       model: 'Zip-худи Adidas Vintage', color: 'Чёрный', size: 'L', qty: 1,
-      sale_price: 4200, unit_cost: 2220, profit: 0, status: 'В доставке',
+      sale_price: 3900, unit_cost: 2220, profit: 0, status: 'В доставке',
       avito_url: 'https://www.avito.ru/', note: 'Авито Доставка (Яндекс)', updated_at: '2026-12-16 14:25'
     }
   ],
@@ -50,16 +55,12 @@ function esc(str) {
 function normalizeAvitoUrl(val) {
   const raw = String(val || '').trim();
   if (!raw) return '';
-  // Если уже полная ссылка — оставляем как есть
   if (/^https?:\/\//i.test(raw)) return raw;
-  // Если ссылка без https:// (например, avito.ru/orders/...)
   if (/^(www\.)?avito\.ru\//i.test(raw)) return 'https://' + raw;
-  // Если просто номер заказа (включая №, #, пробелы или дефисы)
   const cleaned = raw.replace(/[№#\s\-]/g, '');
   if (/^\d{5,}$/.test(cleaned)) {
     return `https://www.avito.ru/orders/${cleaned}?source=orders_list`;
   }
-  // Если скопировали фразу с телефона вроде "Заказ № 70000000575621035"
   const matchOrder = raw.match(/\b(\d{9,})\b/);
   if (matchOrder) {
     return `https://www.avito.ru/orders/${matchOrder[1]}?source=orders_list`;
@@ -94,6 +95,30 @@ function skuKey(model, color, size) {
   ].join('||');
 }
 
+function uniqueStrings(arr) {
+  const seen = {};
+  const out = [];
+  arr.forEach(v => {
+    const s = String(v || '').trim();
+    const k = s.toLowerCase();
+    if (s && !seen[k]) {
+      seen[k] = true;
+      out.push(s);
+    }
+  });
+  return out;
+}
+
+function safeParseJsonArray(str) {
+  if (!str) return null;
+  try {
+    const parsed = JSON.parse(String(str));
+    return Array.isArray(parsed) && parsed.length > 0 ? parsed : null;
+  } catch (e) {
+    return null;
+  }
+}
+
 function parseChinaSizes(str) {
   const res = [];
   String(str || '').split(',').forEach(part => {
@@ -117,6 +142,32 @@ function parseRfItems(str) {
     }
   });
   return res;
+}
+
+function getChinaBatchModels(b) {
+  const parsed = safeParseJsonArray(b.items_json);
+  if (parsed) return parsed;
+  return [{
+    model: b.model || '',
+    color: b.color || '',
+    price_cny: Number(b.price_cny) || 0,
+    sizes: parseChinaSizes(b.size_breakdown),
+    unit_cost_rub: Number(b.unit_cost_rub) || 0
+  }];
+}
+
+function getRfBatchModels(b) {
+  const parsed = safeParseJsonArray(b.items_json);
+  if (parsed) return parsed;
+  const items = parseRfItems(b.items_breakdown);
+  const bQty = items.reduce((s, it) => s + it.qty, 0);
+  const spread = (b.spread_delivery === 'Да' || b.spread_delivery === true);
+  const perUnit = (spread && bQty > 0) ? ((Number(b.rf_delivery) || 0) / bQty) : 0;
+  return [{
+    model: b.model || '',
+    color: b.color || '',
+    items: items.map(it => ({ ...it, unit_cost_rub: Math.round(it.price + perUnit) }))
+  }];
 }
 
 function nextDemoId(list, field, prefix, padLen) {
@@ -252,25 +303,26 @@ function demoComputeSkuUnitCost(model, color, size, fallback) {
   let wSum = 0, tQty = 0;
 
   (state.batches || []).forEach(b => {
-    const u = Number(b.unit_cost_rub) || 0;
-    parseChinaSizes(b.size_breakdown).forEach(it => {
-      if (skuKey(b.model, b.color, it.size) === target) {
-        wSum += it.qty * u;
-        tQty += it.qty;
-      }
+    getChinaBatchModels(b).forEach(m => {
+      const u = Number(m.unit_cost_rub) || 0;
+      (m.sizes || []).forEach(sz => {
+        if (skuKey(m.model, m.color, sz.size) === target) {
+          wSum += (Number(sz.qty) || 0) * u;
+          tQty += (Number(sz.qty) || 0);
+        }
+      });
     });
   });
 
   (state.rfBatches || []).forEach(b => {
-    const items = parseRfItems(b.items_breakdown);
-    const bQty = items.reduce((s, it) => s + it.qty, 0);
-    const spread = (b.spread_delivery === 'Да' || b.spread_delivery === true);
-    const perUnit = (spread && bQty > 0) ? ((Number(b.rf_delivery) || 0) / bQty) : 0;
-    items.forEach(it => {
-      if (skuKey(b.model, b.color, it.size) === target) {
-        wSum += it.qty * Math.round(it.price + perUnit);
-        tQty += it.qty;
-      }
+    getRfBatchModels(b).forEach(m => {
+      (m.items || []).forEach(it => {
+        if (skuKey(m.model, m.color, it.size) === target) {
+          const u = Number(it.unit_cost_rub) || Number(it.price) || 0;
+          wSum += (Number(it.qty) || 0) * u;
+          tQty += (Number(it.qty) || 0);
+        }
+      });
     });
   });
 
@@ -340,114 +392,156 @@ function demoApplyBatchDiff(batchId, oldEntries, newEntries, updateOrders) {
   }
 }
 
+function demoBuildChinaBatch(p) {
+  const cleanModels = (p.models || []).map(m => {
+    const sizes = (m.sizes || []).filter(s => s.size && Number(s.qty) > 0);
+    const qty = sizes.reduce((acc, s) => acc + Number(s.qty), 0);
+    return { model: m.model.trim(), color: m.color.trim(), price_cny: Number(m.price_cny) || 0, sizes, qty };
+  }).filter(m => m.qty > 0);
+
+  const totalQty = cleanModels.reduce((s, m) => s + m.qty, 0);
+  if (totalQty <= 0) throw new Error('Укажите количество хотя бы для одного размера');
+
+  const cnyRate = Number(p.cny_rate) || 0;
+  const cargoRub = (Number(p.cargo_cost) || 0) * (p.cargo_currency === 'USD' ? (Number(p.usd_rate) || 1) : 1);
+  const rf = Number(p.rf_delivery) || 0;
+  const goodsCny = cleanModels.reduce((s, m) => s + m.qty * m.price_cny, 0);
+  const totalCost = Math.round(goodsCny * cnyRate + cargoRub + rf);
+  const avgUnit = Math.round(totalCost / totalQty);
+  const delivPerUnit = (cargoRub + rf) / totalQty;
+
+  const enrichedModels = cleanModels.map(m => ({
+    model: m.model, color: m.color, price_cny: m.price_cny, sizes: m.sizes,
+    unit_cost_rub: Math.round(m.price_cny * cnyRate + delivPerUnit)
+  }));
+
+  const modelCol = uniqueStrings(enrichedModels.map(m => m.model)).join(', ');
+  const colorCol = uniqueStrings(enrichedModels.map(m => m.color)).join(', ');
+  const sizeBreakdown = enrichedModels.length === 1
+    ? enrichedModels[0].sizes.map(s => `${s.size}:${s.qty}`).join(', ')
+    : enrichedModels.map(m => `${m.model}${m.color ? ' (' + m.color + ')' : ''} [${m.sizes.map(s => `${s.size}:${s.qty}`).join(', ')} · ${m.price_cny}¥]`).join('; ');
+
+  const entries = [];
+  enrichedModels.forEach(m => m.sizes.forEach(s => {
+    entries.push({ model: m.model, color: m.color, size: s.size, qty: s.qty, unitCost: m.unit_cost_rub });
+  }));
+
+  return {
+    record: {
+      date: p.date, name: p.name, model: modelCol, color: colorCol,
+      size_breakdown: sizeBreakdown, qty: totalQty,
+      price_cny: Math.round((goodsCny / totalQty) * 10) / 10,
+      cny_rate: cnyRate, cargo_cost: p.cargo_cost, cargo_currency: p.cargo_currency,
+      usd_rate: p.usd_rate, rf_delivery: rf, total_cost_rub: totalCost,
+      unit_cost_rub: avgUnit, note: p.note, items_json: JSON.stringify(enrichedModels)
+    },
+    entries, totalQty, totalCost
+  };
+}
+
+function demoBuildRfBatch(p) {
+  const cleanModels = (p.models || []).map(m => {
+    const items = (m.items || []).filter(it => it.size && Number(it.qty) > 0);
+    const qty = items.reduce((s, it) => s + Number(it.qty), 0);
+    return { model: m.model.trim(), color: m.color.trim(), items, qty };
+  }).filter(m => m.qty > 0);
+
+  const totalQty = cleanModels.reduce((s, m) => s + m.qty, 0);
+  if (totalQty <= 0) throw new Error('Укажите количество хотя бы для одного размера');
+
+  const goodsSum = Math.round(cleanModels.reduce((s, m) => s + m.items.reduce((s2, it) => s2 + it.qty * it.price, 0), 0));
+  const rfDelivery = Math.max(0, Math.round(Number(p.rf_delivery) || 0));
+  const spread = Boolean(p.spread_delivery);
+  const delivPerUnit = spread ? (rfDelivery / totalQty) : 0;
+  const totalCost = Math.round(goodsSum + rfDelivery);
+
+  const enrichedModels = cleanModels.map(m => ({
+    model: m.model, color: m.color,
+    items: m.items.map(it => ({
+      size: it.size, qty: it.qty, price: it.price,
+      unit_cost_rub: Math.round(it.price + delivPerUnit)
+    }))
+  }));
+
+  const fmtItems = items => items.map(it =>
+    spread && rfDelivery > 0
+      ? `${it.size}: ${it.qty}×${it.price}₽ (себ. ${it.unit_cost_rub}₽)`
+      : `${it.size}: ${it.qty}×${it.price}₽`
+  ).join(', ');
+
+  const modelCol = uniqueStrings(enrichedModels.map(m => m.model)).join(', ');
+  const colorCol = uniqueStrings(enrichedModels.map(m => m.color)).join(', ');
+  const breakdown = enrichedModels.length === 1
+    ? fmtItems(enrichedModels[0].items)
+    : enrichedModels.map(m => `${m.model}${m.color ? ' (' + m.color + ')' : ''} [${fmtItems(m.items)}]`).join('; ');
+
+  const entries = [];
+  enrichedModels.forEach(m => m.items.forEach(it => {
+    entries.push({ model: m.model, color: m.color, size: it.size, qty: it.qty, unitCost: it.unit_cost_rub });
+  }));
+
+  return {
+    record: {
+      date: p.date, name: p.name, model: modelCol, color: colorCol,
+      items_breakdown: breakdown, qty: totalQty, goods_sum_rub: goodsSum,
+      rf_delivery: rfDelivery, spread_delivery: spread ? 'Да' : 'Нет',
+      total_cost_rub: totalCost, note: p.note, items_json: JSON.stringify(enrichedModels)
+    },
+    entries, totalQty, totalCost
+  };
+}
+
 function runDemoAction(action, p) {
   if (action === 'addBatch' || action === 'editBatch') {
-    const entries = Object.entries(p.sizes || {}).filter(([, c]) => Number(c) > 0);
-    const totalQty = entries.reduce((s, [, c]) => s + Number(c), 0);
-    if (totalQty <= 0) throw new Error('Укажите количество хотя бы по одному размеру');
-
-    const cargoRub = Number(p.cargo_cost) * (p.cargo_currency === 'USD' ? Number(p.usd_rate) : 1);
-    const totalCost = Math.round(totalQty * Number(p.price_cny) * Number(p.cny_rate) + cargoRub + Number(p.rf_delivery));
-    const unitCost = Math.round(totalCost / totalQty);
-    const sizeBreakdown = entries.map(([s, c]) => `${s.toUpperCase()}:${Number(c)}`).join(', ');
-    const newEntries = entries.map(([s, c]) => ({
-      model: p.model, color: p.color, size: s.toUpperCase(), qty: Number(c), unitCost
-    }));
-
+    const built = demoBuildChinaBatch(p);
     if (action === 'addBatch') {
       const batchId = nextDemoId(state.batches, 'batch_id', 'B-', 3);
-      state.batches.unshift({
-        batch_id: batchId, date: p.date, name: p.name, model: p.model, color: p.color,
-        size_breakdown: sizeBreakdown, qty: totalQty, price_cny: p.price_cny, cny_rate: p.cny_rate,
-        cargo_cost: p.cargo_cost, cargo_currency: p.cargo_currency, usd_rate: p.usd_rate,
-        rf_delivery: p.rf_delivery, total_cost_rub: totalCost, unit_cost_rub: unitCost, note: p.note
-      });
-      demoApplyBatchDiff(batchId, [], newEntries, false);
-      return `Партия ${batchId} добавлена (${unitCost} ₽/шт)`;
+      state.batches.unshift({ batch_id: batchId, ...built.record });
+      demoApplyBatchDiff(batchId, [], built.entries, false);
+      return `Партия ${batchId} добавлена (${built.totalQty} шт., ${built.totalCost} ₽)`;
     } else {
       const idx = state.batches.findIndex(b => b.batch_id === p.batch_id);
       if (idx === -1) throw new Error('Партия не найдена');
-      const oldB = state.batches[idx];
-      const oldEntries = parseChinaSizes(oldB.size_breakdown).map(it => ({
-        model: oldB.model, color: oldB.color, size: it.size, qty: it.qty
+      const backup = { ...state.batches[idx] };
+      const oldEntries = [];
+      getChinaBatchModels(backup).forEach(m => (m.sizes || []).forEach(s => {
+        oldEntries.push({ model: m.model, color: m.color, size: s.size, qty: s.qty });
       }));
-      const backup = { ...oldB };
-      state.batches[idx] = {
-        batch_id: p.batch_id, date: p.date, name: p.name, model: p.model, color: p.color,
-        size_breakdown: sizeBreakdown, qty: totalQty, price_cny: p.price_cny, cny_rate: p.cny_rate,
-        cargo_cost: p.cargo_cost, cargo_currency: p.cargo_currency, usd_rate: p.usd_rate,
-        rf_delivery: p.rf_delivery, total_cost_rub: totalCost, unit_cost_rub: unitCost, note: p.note
-      };
+      state.batches[idx] = { batch_id: p.batch_id, ...built.record };
       try {
-        demoApplyBatchDiff(p.batch_id, oldEntries, newEntries, Boolean(p.update_orders));
+        demoApplyBatchDiff(p.batch_id, oldEntries, built.entries, Boolean(p.update_orders));
       } catch (err) {
         state.batches[idx] = backup;
         throw err;
       }
-      return `Партия ${p.batch_id} обновлена (${unitCost} ₽/шт)`;
+      return `Партия ${p.batch_id} обновлена (${built.totalCost} ₽)`;
     }
   }
 
   if (action === 'addRfBatch' || action === 'editRfBatch') {
-    const valid = (p.items || [])
-      .map(it => ({
-        size: String(it.size || '').trim().toUpperCase(),
-        qty: Math.max(0, Math.round(Number(it.qty) || 0)),
-        price: Math.max(0, Number(it.price) || 0)
-      }))
-      .filter(it => it.size && it.qty > 0);
-
-    const totalQty = valid.reduce((s, it) => s + it.qty, 0);
-    if (totalQty <= 0) throw new Error('Укажите количество хотя бы для одного размера');
-
-    const goodsSum = Math.round(valid.reduce((s, it) => s + it.qty * it.price, 0));
-    const rfDelivery = Math.max(0, Math.round(Number(p.rf_delivery) || 0));
-    const spread = Boolean(p.spread_delivery);
-    const delivPerUnit = spread ? (rfDelivery / totalQty) : 0;
-    const totalCost = Math.round(goodsSum + rfDelivery);
-    const enriched = valid.map(it => ({ ...it, unitCostRub: Math.round(it.price + delivPerUnit) }));
-    const breakdown = enriched
-      .map(it => spread && rfDelivery > 0
-        ? `${it.size}: ${it.qty}×${it.price}₽ (себ. ${it.unitCostRub}₽)`
-        : `${it.size}: ${it.qty}×${it.price}₽`)
-      .join(', ');
-    const newEntries = enriched.map(it => ({
-      model: p.model, color: p.color, size: it.size, qty: it.qty, unitCost: it.unitCostRub
-    }));
-
+    const built = demoBuildRfBatch(p);
     if (!state.rfBatches) state.rfBatches = [];
-
     if (action === 'addRfBatch') {
       const batchId = nextDemoId(state.rfBatches, 'batch_id', 'RF-', 3);
-      state.rfBatches.unshift({
-        batch_id: batchId, date: p.date, name: p.name, model: p.model, color: p.color,
-        items_breakdown: breakdown, qty: totalQty, goods_sum_rub: goodsSum,
-        rf_delivery: rfDelivery, spread_delivery: spread ? 'Да' : 'Нет',
-        total_cost_rub: totalCost, note: p.note
-      });
-      demoApplyBatchDiff(batchId, [], newEntries, false);
-      return `Партия РФ ${batchId} принята (${totalQty} шт., ${totalCost} ₽)`;
+      state.rfBatches.unshift({ batch_id: batchId, ...built.record });
+      demoApplyBatchDiff(batchId, [], built.entries, false);
+      return `Партия РФ ${batchId} принята (${built.totalQty} шт., ${built.totalCost} ₽)`;
     } else {
       const idx = state.rfBatches.findIndex(b => b.batch_id === p.batch_id);
       if (idx === -1) throw new Error('Партия РФ не найдена');
-      const oldB = state.rfBatches[idx];
-      const oldEntries = parseRfItems(oldB.items_breakdown).map(it => ({
-        model: oldB.model, color: oldB.color, size: it.size, qty: it.qty
+      const backup = { ...state.rfBatches[idx] };
+      const oldEntries = [];
+      getRfBatchModels(backup).forEach(m => (m.items || []).forEach(it => {
+        oldEntries.push({ model: m.model, color: m.color, size: it.size, qty: it.qty });
       }));
-      const backup = { ...oldB };
-      state.rfBatches[idx] = {
-        batch_id: p.batch_id, date: p.date, name: p.name, model: p.model, color: p.color,
-        items_breakdown: breakdown, qty: totalQty, goods_sum_rub: goodsSum,
-        rf_delivery: rfDelivery, spread_delivery: spread ? 'Да' : 'Нет',
-        total_cost_rub: totalCost, note: p.note
-      };
+      state.rfBatches[idx] = { batch_id: p.batch_id, ...built.record };
       try {
-        demoApplyBatchDiff(p.batch_id, oldEntries, newEntries, Boolean(p.update_orders));
+        demoApplyBatchDiff(p.batch_id, oldEntries, built.entries, Boolean(p.update_orders));
       } catch (err) {
         state.rfBatches[idx] = backup;
         throw err;
       }
-      return `Партия РФ ${p.batch_id} обновлена (${totalCost} ₽)`;
+      return `Партия РФ ${p.batch_id} обновлена (${built.totalCost} ₽)`;
     }
   }
 
@@ -559,7 +653,7 @@ function renderDashboard() {
           <span class="badge ${statusBadgeClass(o.status)}">${esc(o.status)}</span>
         </div>
         <div class="row-between muted">
-          <span>${esc(o.order_id)} · ${fmtRub(o.sale_price)}</span>
+          <span>${esc(o.order_id)} · На руки: ${fmtRub(o.sale_price)}</span>
           ${safeUrl(o.avito_url) ? `<a class="avito-link" href="${esc(safeUrl(o.avito_url))}" target="_blank" rel="noopener">Открыть Авито ↗</a>` : ''}
         </div>
         ${o.status === 'Возврат в пути' ? `
@@ -645,7 +739,7 @@ function updateOrderMarginPreview() {
     return;
   }
   const margin = Math.round((price - item.unit_cost) * qty);
-  $('ord-margin-preview').textContent = `Ожидаемая чистая прибыль: ${margin >= 0 ? '+' : ''}${fmtRub(margin)}`;
+  $('ord-margin-preview').textContent = `Чистая прибыль: ${margin >= 0 ? '+' : ''}${fmtRub(margin)}`;
 }
 
 function renderOrders() {
@@ -677,7 +771,7 @@ function renderOrders() {
           </div>
           <div><b>${esc(o.model)}</b> · ${esc(o.color)} · Размер <b>${esc(o.size)}</b> (${o.qty} шт)</div>
           <div class="row-between muted">
-            <span>Продажа: <b>${fmtRub(o.sale_price)}</b> (себ. ${fmtRub(o.unit_cost)})</span>
+            <span>На руки: <b>${fmtRub(o.sale_price)}</b> (себ. ${fmtRub(o.unit_cost)})</span>
             <span>Прибыль: <b style="color:${Number(o.profit) > 0 ? 'var(--green)' : 'inherit'}">${fmtRub(o.profit)}</b></span>
           </div>
           ${o.note ? `<div class="muted">📝 ${esc(o.note)}</div>` : ''}
@@ -694,7 +788,6 @@ function renderOrders() {
             <button class="${o.status === 'В доставке' ? 'current' : ''}" onclick="changeStatus('${esc(o.order_id)}', 'В доставке')">В доставке</button>
             <button class="${o.status === 'Выкуплен' ? 'current' : ''}" onclick="changeStatus('${esc(o.order_id)}', 'Выкуплен')">Выкуплен</button>
             <button class="btn-st-return ${o.status === 'Возврат в пути' ? 'current' : ''}" onclick="changeStatus('${esc(o.order_id)}', 'Возврат в пути')">↩️ Возврат</button>
-            <button class="btn-st-cancel ${o.status === 'Отменён' ? 'current' : ''}" onclick="changeStatus('${esc(o.order_id)}', 'Отменён')">✕ Отмена</button>
           </div>
         </div>
       `;
@@ -713,39 +806,163 @@ function deleteOrder(orderId) {
   sendAction('deleteOrder', { order_id: orderId });
 }
 
-// ================= ПАРТИИ КИТАЙ (СОЗДАНИЕ + РЕДАКТИРОВАНИЕ) =================
-function updateBatchPreview() {
-  let qty = 0;
-  document.querySelectorAll('.size-input').forEach(inp => qty += Math.max(0, Number(inp.value) || 0));
-  const priceCny = Number($('b-price-cny').value) || 0;
-  const cnyRate = Number($('b-cny-rate').value) || 0;
-  const cargo = Number($('b-cargo-cost').value) || 0;
-  const cur = $('b-cargo-cur').value;
-  const usdRate = cur === 'USD' ? (Number($('b-usd-rate').value) || 1) : 1;
-  const rf = Number($('b-rf-delivery').value) || 0;
-
-  $('b-usd-wrap').classList.toggle('hidden', cur !== 'USD');
-
-  const total = Math.round(qty * priceCny * cnyRate + cargo * usdRate + rf);
-  const unit = qty > 0 ? Math.round(total / qty) : 0;
-  $('b-calc-preview').textContent = `Итого: ${qty} шт · Партия: ${fmtRub(total)} · Себест: ${fmtRub(unit)}/шт`;
+// ================= ПАРТИИ КИТАЙ (МУЛЬТИ-МОДЕЛЬНЫЕ ФОРМЫ) =================
+function refreshModelBlockTitles(containerId) {
+  const blocks = $(containerId).querySelectorAll('.model-block');
+  blocks.forEach((blk, idx) => {
+    blk.querySelector('.model-block-title').textContent = `Модель #${idx + 1}`;
+    const delBtn = blk.querySelector('.btn-del-model');
+    if (delBtn) delBtn.classList.toggle('hidden', blocks.length <= 1);
+  });
 }
 
-function updateEditChinaPreview() {
-  let qty = 0;
-  document.querySelectorAll('.ec-size-input').forEach(inp => qty += Math.max(0, Number(inp.value) || 0));
-  const priceCny = Number($('ec-price-cny').value) || 0;
-  const cnyRate = Number($('ec-cny-rate').value) || 0;
-  const cargo = Number($('ec-cargo-cost').value) || 0;
-  const cur = $('ec-cargo-cur').value;
-  const usdRate = cur === 'USD' ? (Number($('ec-usd-rate').value) || 1) : 1;
-  const rf = Number($('ec-rf-delivery').value) || 0;
+function appendChinaCustomSizeRow(wrapEl, onChangeFn, sizeName = '', qtyVal = 0) {
+  const chip = document.createElement('div');
+  chip.className = 'custom-size-row';
+  chip.innerHTML = `
+    <input type="text" class="cm-csz-name" placeholder="Разм." value="${esc(sizeName)}">
+    <input type="number" class="cm-csz-qty" min="0" value="${Number(qtyVal) || 0}" placeholder="шт">
+    <button type="button" title="Удалить размер">×</button>
+  `;
+  chip.querySelector('button').addEventListener('click', () => {
+    chip.remove();
+    onChangeFn();
+  });
+  chip.querySelectorAll('input').forEach(inp => inp.addEventListener('input', onChangeFn));
+  wrapEl.appendChild(chip);
+}
 
-  $('ec-usd-wrap').classList.toggle('hidden', cur !== 'USD');
+function addChinaModelBlock(containerId, onChangeFn, data = null) {
+  const blk = document.createElement('div');
+  blk.className = 'model-block';
 
-  const total = Math.round(qty * priceCny * cnyRate + cargo * usdRate + rf);
-  const unit = qty > 0 ? Math.round(total / qty) : 0;
-  $('ec-calc-preview').textContent = `Итого: ${qty} шт · Партия: ${fmtRub(total)} · Себест: ${fmtRub(unit)}/шт`;
+  const sizeMap = {};
+  const customSizes = [];
+  if (data && Array.isArray(data.sizes)) {
+    data.sizes.forEach(s => {
+      const sz = String(s.size || '').trim().toUpperCase();
+      if (DEFAULT_SIZES.includes(sz)) {
+        sizeMap[sz] = (sizeMap[sz] || 0) + (Number(s.qty) || 0);
+      } else if (sz && Number(s.qty) > 0) {
+        customSizes.push({ size: sz, qty: Number(s.qty) || 0 });
+      }
+    });
+  }
+
+  blk.innerHTML = `
+    <div class="model-block-head">
+      <span class="model-block-title">Модель #1</span>
+      <button type="button" class="btn btn-sm btn-outline btn-del-model">✕ Удалить модель</button>
+    </div>
+    <div class="model-fields-3">
+      <label>
+        Модель товара
+        <input type="text" class="cm-model" placeholder="Zip-худи Adidas" value="${esc(data ? data.model : '')}" required>
+      </label>
+      <label>
+        Цвет
+        <input type="text" class="cm-color" placeholder="Чёрный" value="${esc(data ? data.color : '')}">
+      </label>
+      <label>
+        Цена 1 шт (¥)
+        <input type="number" class="cm-price-cny" step="0.1" min="0" placeholder="120" value="${data && data.price_cny !== undefined ? Number(data.price_cny) : ''}" required>
+      </label>
+    </div>
+    <div>
+      <div class="row-between" style="margin-bottom:6px;">
+        <span class="field-title" style="margin:0;">Количество по размерам (шт)</span>
+        <button type="button" class="btn btn-sm btn-outline btn-cm-add-sz">+ Свой размер</button>
+      </div>
+      <div class="sizes-row">
+        ${DEFAULT_SIZES.map(sz => `
+          <label>${sz} <input class="cm-size-input" data-size="${sz}" type="number" min="0" value="${sizeMap[sz] || 0}"></label>
+        `).join('')}
+      </div>
+      <div class="custom-sizes-wrap"></div>
+    </div>
+  `;
+
+  const customWrap = blk.querySelector('.custom-sizes-wrap');
+  customSizes.forEach(cs => appendChinaCustomSizeRow(customWrap, onChangeFn, cs.size, cs.qty));
+
+  blk.querySelector('.btn-cm-add-sz').addEventListener('click', () => {
+    appendChinaCustomSizeRow(customWrap, onChangeFn, '', 1);
+    onChangeFn();
+  });
+
+  blk.querySelector('.btn-del-model').addEventListener('click', () => {
+    blk.remove();
+    refreshModelBlockTitles(containerId);
+    onChangeFn();
+  });
+
+  blk.querySelectorAll('input').forEach(inp => inp.addEventListener('input', onChangeFn));
+  $(containerId).appendChild(blk);
+  refreshModelBlockTitles(containerId);
+}
+
+function collectChinaModels(containerId) {
+  const models = [];
+  $(containerId).querySelectorAll('.model-block').forEach(blk => {
+    const model = blk.querySelector('.cm-model').value.trim();
+    const color = blk.querySelector('.cm-color').value.trim();
+    const price_cny = Math.max(0, Number(blk.querySelector('.cm-price-cny').value) || 0);
+    const merged = {};
+
+    blk.querySelectorAll('.cm-size-input').forEach(inp => {
+      const q = Math.max(0, Math.round(Number(inp.value) || 0));
+      if (q > 0) merged[inp.dataset.size] = (merged[inp.dataset.size] || 0) + q;
+    });
+    blk.querySelectorAll('.custom-size-row').forEach(row => {
+      const sz = row.querySelector('.cm-csz-name').value.trim().toUpperCase();
+      const q = Math.max(0, Math.round(Number(row.querySelector('.cm-csz-qty').value) || 0));
+      if (sz && q > 0) merged[sz] = (merged[sz] || 0) + q;
+    });
+
+    const sizes = Object.keys(merged).map(size => ({ size, qty: merged[size] }));
+    const qty = sizes.reduce((s, x) => s + x.qty, 0);
+    if (qty > 0) models.push({ model, color, price_cny, sizes, qty });
+  });
+  return models;
+}
+
+function calcChinaPreview(containerId, prefix) {
+  const models = collectChinaModels(containerId);
+  const totalQty = models.reduce((s, m) => s + m.qty, 0);
+  const cnyRate = Number($(prefix + '-cny-rate').value) || 0;
+  const cargo = Number($(prefix + '-cargo-cost').value) || 0;
+  const cur = $(prefix + '-cargo-cur').value;
+  const usdRate = cur === 'USD' ? (Number($(prefix + '-usd-rate').value) || 1) : 1;
+  const rf = Number($(prefix + '-rf-delivery').value) || 0;
+
+  $(prefix + '-usd-wrap').classList.toggle('hidden', cur !== 'USD');
+
+  if (totalQty === 0) {
+    $(prefix + '-calc-preview').textContent = 'Итого: 0 шт · Партия: 0 ₽';
+    return;
+  }
+
+  const goodsRub = models.reduce((s, m) => s + m.qty * m.price_cny * cnyRate, 0);
+  const delivRub = cargo * usdRate + rf;
+  const total = Math.round(goodsRub + delivRub);
+  const delivPerUnit = delivRub / totalQty;
+
+  if (models.length === 1) {
+    const unit = Math.round(total / totalQty);
+    $(prefix + '-calc-preview').textContent = `Итого: ${totalQty} шт · Партия: ${fmtRub(total)} · Себест: ${fmtRub(unit)}/шт`;
+  } else {
+    const parts = models.map(m => `${m.model || 'Модель'}: ${fmtRub(m.price_cny * cnyRate + delivPerUnit)}/шт`).join(' · ');
+    $(prefix + '-calc-preview').textContent = `Итого: ${totalQty} шт · Партия: ${fmtRub(total)} (${parts})`;
+  }
+}
+
+function updateBatchPreview() { calcChinaPreview('china-models-list', 'b'); }
+function updateEditChinaPreview() { calcChinaPreview('ec-models-list', 'ec'); }
+
+function initChinaCreateForm() {
+  $('china-models-list').innerHTML = '';
+  addChinaModelBlock('china-models-list', updateBatchPreview);
+  updateBatchPreview();
 }
 
 function openEditChinaModal(batchId) {
@@ -755,9 +972,6 @@ function openEditChinaModal(batchId) {
   $('ec-id').value = b.batch_id;
   $('ec-date').value = String(b.date || '').slice(0, 10);
   $('ec-name').value = b.name || '';
-  $('ec-model').value = b.model || '';
-  $('ec-color').value = b.color || '';
-  $('ec-price-cny').value = Number(b.price_cny) || 0;
   $('ec-cny-rate').value = Number(b.cny_rate) || 0;
   $('ec-cargo-cost').value = Number(b.cargo_cost) || 0;
   $('ec-cargo-cur').value = b.cargo_currency === 'USD' ? 'USD' : 'RUB';
@@ -766,11 +980,9 @@ function openEditChinaModal(batchId) {
   $('ec-note').value = b.note || '';
   $('ec-update-orders').checked = false;
 
-  const sizeMap = {};
-  parseChinaSizes(b.size_breakdown).forEach(it => sizeMap[it.size] = it.qty);
-  document.querySelectorAll('.ec-size-input').forEach(inp => {
-    inp.value = sizeMap[inp.dataset.size] || 0;
-  });
+  $('ec-models-list').innerHTML = '';
+  const models = getChinaBatchModels(b);
+  models.forEach(m => addChinaModelBlock('ec-models-list', updateEditChinaPreview, m));
 
   updateEditChinaPreview();
   $('edit-china-modal').classList.remove('hidden');
@@ -778,35 +990,42 @@ function openEditChinaModal(batchId) {
 
 function renderBatches() {
   $('batches-list').innerHTML = state.batches.length
-    ? state.batches.map(b => `
-      <div class="item-card">
-        <div class="row-between">
-          <strong>${esc(b.batch_id)} · ${esc(b.name)}</strong>
-          <div style="display:flex; align-items:center; gap:8px;">
-            <span class="badge st-ok">${fmtRub(b.unit_cost_rub)} / шт</span>
-            <button class="btn btn-sm btn-outline" onclick="openEditChinaModal('${esc(b.batch_id)}')">✏️ Редактировать</button>
+    ? state.batches.map(b => {
+      const models = getChinaBatchModels(b);
+      return `
+        <div class="item-card">
+          <div class="row-between">
+            <strong>${esc(b.batch_id)} · ${esc(b.name)}</strong>
+            <div style="display:flex; align-items:center; gap:8px;">
+              <span class="badge st-ok">${fmtRub(b.total_cost_rub)} (${b.qty} шт)</span>
+              <button class="btn btn-sm btn-outline" onclick="openEditChinaModal('${esc(b.batch_id)}')">✏️ Редактировать</button>
+            </div>
+          </div>
+          ${models.map(m => `
+            <div class="batch-model-line">
+              <b>${esc(m.model)}</b>${m.color ? ' (' + esc(m.color) + ')' : ''} —
+              [${(m.sizes || []).map(s => `${esc(s.size)}:${s.qty}`).join(', ')}] ·
+              ${m.price_cny}¥ · себест. <b>${fmtRub(m.unit_cost_rub)}/шт</b>
+            </div>
+          `).join('')}
+          <div class="muted">
+            Дата: ${esc(String(b.date || '').slice(0, 10))} · Курс: ${b.cny_rate}₽ · Карго: ${b.cargo_cost} ${esc(b.cargo_currency)} · РФ: ${fmtRub(b.rf_delivery)}
+            ${b.note ? ' · 📝 ' + esc(b.note) : ''}
           </div>
         </div>
-        <div><b>${esc(b.model)}</b> (${esc(b.color)}) — <b>${b.qty} шт</b> [${esc(b.size_breakdown)}]</div>
-        <div class="muted">
-          Дата: ${esc(String(b.date || '').slice(0, 10))} · Закуп: ${b.price_cny}¥ × ${b.cny_rate}₽ · Карго: ${b.cargo_cost} ${esc(b.cargo_currency)} · РФ: ${fmtRub(b.rf_delivery)} · Всего: <b>${fmtRub(b.total_cost_rub)}</b>
-          ${b.note ? ' · 📝 ' + esc(b.note) : ''}
-        </div>
-      </div>
-    `).join('')
+      `;
+    }).join('')
     : '<p class="muted">Партий пока нет.</p>';
 }
 
-// ================= ПАРТИИ РФ (СОЗДАНИЕ + РЕДАКТИРОВАНИЕ) =================
-const DEFAULT_RF_SIZES = ['XS', 'S', 'M', 'L', 'XL', 'XXL'];
-
-function addRfRowTo(containerId, onChangeFn, sizeValue = '', qtyValue = 0, priceValue = '') {
+// ================= ПАРТИИ РФ (МУЛЬТИ-МОДЕЛЬНЫЕ ФОРМЫ) =================
+function appendRfSizeRow(listEl, onChangeFn, sizeValue = '', qtyValue = 0, priceValue = '') {
   const row = document.createElement('div');
   row.className = 'rf-size-row';
   row.innerHTML = `
     <input type="text" class="rf-sz-name" placeholder="Размер" value="${esc(sizeValue)}">
     <input type="number" class="rf-sz-qty" min="0" value="${Number(qtyValue) || 0}" placeholder="0">
-    <input type="number" class="rf-sz-price" min="0" step="1" value="${priceValue !== '' ? Number(priceValue) : ''}" placeholder="Цена ₽">
+    <input type="number" class="rf-sz-price" min="0" step="1" value="${priceValue !== '' && priceValue !== undefined ? Number(priceValue) : ''}" placeholder="Цена ₽">
     <span class="rf-row-sum">0 ₽</span>
     <button type="button" class="btn-del-row" title="Удалить строку">×</button>
   `;
@@ -815,31 +1034,98 @@ function addRfRowTo(containerId, onChangeFn, sizeValue = '', qtyValue = 0, price
     onChangeFn();
   });
   row.querySelectorAll('input').forEach(inp => inp.addEventListener('input', onChangeFn));
-  $(containerId).appendChild(row);
+  listEl.appendChild(row);
 }
 
-function initRfSizeRows() {
-  $('rf-sizes-list').innerHTML = '';
-  DEFAULT_RF_SIZES.forEach(sz => addRfRowTo('rf-sizes-list', updateRfBatchPreview, sz, 0, ''));
-  updateRfBatchPreview();
-}
+function addRfModelBlock(containerId, onChangeFn, data = null) {
+  const blk = document.createElement('div');
+  blk.className = 'model-block';
+  blk.innerHTML = `
+    <div class="model-block-head">
+      <span class="model-block-title">Модель #1</span>
+      <button type="button" class="btn btn-sm btn-outline btn-del-model">✕ Удалить модель</button>
+    </div>
+    <div class="model-fields-2">
+      <label>
+        Модель товара
+        <input type="text" class="rm-model" placeholder="Джинсы Baggy" value="${esc(data ? data.model : '')}" required>
+      </label>
+      <label>
+        Цвет
+        <input type="text" class="rm-color" placeholder="Синий" value="${esc(data ? data.color : '')}">
+      </label>
+    </div>
+    <div>
+      <div class="row-between" style="margin-bottom:6px;">
+        <span class="field-title" style="margin:0;">Размеры, количество и цена за 1 шт (₽)</span>
+        <button type="button" class="btn btn-sm btn-outline btn-rm-add-sz">+ Свой размер</button>
+      </div>
+      <div class="rf-size-head">
+        <span>Размер</span>
+        <span>Кол-во (шт)</span>
+        <span>Цена 1 шт (₽)</span>
+        <span class="rf-sum-col">Сумма</span>
+        <span></span>
+      </div>
+      <div class="rf-sizes-list"></div>
+    </div>
+  `;
 
-function collectRfRows(containerId) {
-  const items = [];
-  document.querySelectorAll(`#${containerId} .rf-size-row`).forEach(row => {
-    const size = row.querySelector('.rf-sz-name').value.trim().toUpperCase();
-    const qty = Math.max(0, Math.round(Number(row.querySelector('.rf-sz-qty').value) || 0));
-    const price = Math.max(0, Number(row.querySelector('.rf-sz-price').value) || 0);
-    row.querySelector('.rf-row-sum').textContent = fmtRub(qty * price);
-    if (size && qty > 0) items.push({ size, qty, price });
+  const listEl = blk.querySelector('.rf-sizes-list');
+  if (data && Array.isArray(data.items) && data.items.length) {
+    const bySize = {};
+    data.items.forEach(it => bySize[String(it.size).toUpperCase()] = it);
+    const allSizes = [...DEFAULT_SIZES];
+    data.items.forEach(it => {
+      const s = String(it.size).toUpperCase();
+      if (!allSizes.includes(s)) allSizes.push(s);
+    });
+    allSizes.forEach(sz => {
+      const f = bySize[sz];
+      appendRfSizeRow(listEl, onChangeFn, sz, f ? f.qty : 0, f ? f.price : '');
+    });
+  } else {
+    DEFAULT_SIZES.forEach(sz => appendRfSizeRow(listEl, onChangeFn, sz, 0, ''));
+  }
+
+  blk.querySelector('.btn-rm-add-sz').addEventListener('click', () => {
+    appendRfSizeRow(listEl, onChangeFn, '', 0, '');
   });
-  return items;
+
+  blk.querySelector('.btn-del-model').addEventListener('click', () => {
+    blk.remove();
+    refreshModelBlockTitles(containerId);
+    onChangeFn();
+  });
+
+  blk.querySelectorAll('.rm-model, .rm-color').forEach(inp => inp.addEventListener('input', onChangeFn));
+  $(containerId).appendChild(blk);
+  refreshModelBlockTitles(containerId);
 }
 
-function calcRfPreviewText(containerId, deliveryId, spreadId, outId) {
-  const items = collectRfRows(containerId);
-  const totalQty = items.reduce((s, it) => s + it.qty, 0);
-  const goodsSum = items.reduce((s, it) => s + it.qty * it.price, 0);
+function collectRfModels(containerId) {
+  const models = [];
+  $(containerId).querySelectorAll('.model-block').forEach(blk => {
+    const model = blk.querySelector('.rm-model').value.trim();
+    const color = blk.querySelector('.rm-color').value.trim();
+    const items = [];
+    blk.querySelectorAll('.rf-size-row').forEach(row => {
+      const size = row.querySelector('.rf-sz-name').value.trim().toUpperCase();
+      const qty = Math.max(0, Math.round(Number(row.querySelector('.rf-sz-qty').value) || 0));
+      const price = Math.max(0, Number(row.querySelector('.rf-sz-price').value) || 0);
+      row.querySelector('.rf-row-sum').textContent = fmtRub(qty * price);
+      if (size && qty > 0) items.push({ size, qty, price });
+    });
+    const qty = items.reduce((s, it) => s + it.qty, 0);
+    if (qty > 0) models.push({ model, color, items, qty });
+  });
+  return models;
+}
+
+function calcRfPreview(containerId, deliveryId, spreadId, outId) {
+  const models = collectRfModels(containerId);
+  const totalQty = models.reduce((s, m) => s + m.qty, 0);
+  const goodsSum = models.reduce((s, m) => s + m.items.reduce((s2, it) => s2 + it.qty * it.price, 0), 0);
   const delivery = Math.max(0, Number($(deliveryId).value) || 0);
   const spread = $(spreadId).checked;
   const total = Math.round(goodsSum + delivery);
@@ -850,16 +1136,27 @@ function calcRfPreviewText(containerId, deliveryId, spreadId, outId) {
   }
 
   const perUnitAdd = spread ? (delivery / totalQty) : 0;
-  const details = items.map(it => `${it.size}: ${Math.round(it.price + perUnitAdd)} ₽/шт`).join(' · ');
-  $(outId).textContent = `Итого: ${totalQty} шт · Всего: ${fmtRub(total)} (${details})`;
+  if (models.length === 1) {
+    const details = models[0].items.map(it => `${it.size}: ${Math.round(it.price + perUnitAdd)} ₽/шт`).join(' · ');
+    $(outId).textContent = `Итого: ${totalQty} шт · Всего: ${fmtRub(total)} (${details})`;
+  } else {
+    const addTxt = spread && delivery > 0 ? ` (+${Math.round(perUnitAdd)} ₽/шт доставка)` : '';
+    $(outId).textContent = `Моделей: ${models.length} · Итого: ${totalQty} шт · Всего: ${fmtRub(total)}${addTxt}`;
+  }
 }
 
 function updateRfBatchPreview() {
-  calcRfPreviewText('rf-sizes-list', 'rf-delivery', 'rf-spread-delivery', 'rf-calc-preview');
+  calcRfPreview('rf-models-list', 'rf-delivery', 'rf-spread-delivery', 'rf-calc-preview');
 }
 
 function updateEditRfPreview() {
-  calcRfPreviewText('erf-sizes-list', 'erf-delivery', 'erf-spread-delivery', 'erf-calc-preview');
+  calcRfPreview('erf-models-list', 'erf-delivery', 'erf-spread-delivery', 'erf-calc-preview');
+}
+
+function initRfCreateForm() {
+  $('rf-models-list').innerHTML = '';
+  addRfModelBlock('rf-models-list', updateRfBatchPreview);
+  updateRfBatchPreview();
 }
 
 function openEditRfModal(batchId) {
@@ -869,24 +1166,14 @@ function openEditRfModal(batchId) {
   $('erf-id').value = b.batch_id;
   $('erf-date').value = String(b.date || '').slice(0, 10);
   $('erf-name').value = b.name || '';
-  $('erf-model').value = b.model || '';
-  $('erf-color').value = b.color || '';
   $('erf-delivery').value = Number(b.rf_delivery) || 0;
   $('erf-spread-delivery').checked = (b.spread_delivery === 'Да' || b.spread_delivery === true);
   $('erf-note').value = b.note || '';
   $('erf-update-orders').checked = false;
 
-  const parsed = parseRfItems(b.items_breakdown);
-  const bySize = {};
-  parsed.forEach(it => bySize[it.size] = it);
-
-  $('erf-sizes-list').innerHTML = '';
-  const allSizes = [...DEFAULT_RF_SIZES];
-  parsed.forEach(it => { if (!allSizes.includes(it.size)) allSizes.push(it.size); });
-  allSizes.forEach(sz => {
-    const found = bySize[sz];
-    addRfRowTo('erf-sizes-list', updateEditRfPreview, sz, found ? found.qty : 0, found ? found.price : '');
-  });
+  $('erf-models-list').innerHTML = '';
+  const models = getRfBatchModels(b);
+  models.forEach(m => addRfModelBlock('erf-models-list', updateEditRfPreview, m));
 
   updateEditRfPreview();
   $('edit-rf-modal').classList.remove('hidden');
@@ -895,23 +1182,30 @@ function openEditRfModal(batchId) {
 function renderRfBatches() {
   const list = state.rfBatches || [];
   $('rf-batches-list').innerHTML = list.length
-    ? list.map(b => `
-      <div class="item-card">
-        <div class="row-between">
-          <strong>${esc(b.batch_id)} · ${esc(b.name)}</strong>
-          <div style="display:flex; align-items:center; gap:8px;">
-            <span class="badge st-ok">${fmtRub(b.total_cost_rub)}</span>
-            <button class="btn btn-sm btn-outline" onclick="openEditRfModal('${esc(b.batch_id)}')">✏️ Редактировать</button>
+    ? list.map(b => {
+      const models = getRfBatchModels(b);
+      return `
+        <div class="item-card">
+          <div class="row-between">
+            <strong>${esc(b.batch_id)} · ${esc(b.name)}</strong>
+            <div style="display:flex; align-items:center; gap:8px;">
+              <span class="badge st-ok">${fmtRub(b.total_cost_rub)} (${b.qty} шт)</span>
+              <button class="btn btn-sm btn-outline" onclick="openEditRfModal('${esc(b.batch_id)}')">✏️ Редактировать</button>
+            </div>
+          </div>
+          ${models.map(m => `
+            <div class="batch-model-line">
+              <b>${esc(m.model)}</b>${m.color ? ' (' + esc(m.color) + ')' : ''} —
+              ${(m.items || []).map(it => `${esc(it.size)}: ${it.qty}×${it.price}₽ (себ. ${it.unit_cost_rub || it.price}₽)`).join(', ')}
+            </div>
+          `).join('')}
+          <div class="muted">
+            Дата: ${esc(String(b.date || '').slice(0, 10))} · Товар: ${fmtRub(b.goods_sum_rub)} · Доставка РФ: ${fmtRub(b.rf_delivery)} (в себест.: ${esc(b.spread_delivery)})
+            ${b.note ? ' · 📝 ' + esc(b.note) : ''}
           </div>
         </div>
-        <div><b>${esc(b.model)}</b> (${esc(b.color)}) — <b>${b.qty} шт</b></div>
-        <div class="muted">${esc(b.items_breakdown)}</div>
-        <div class="muted">
-          Дата: ${esc(String(b.date || '').slice(0, 10))} · Товар: ${fmtRub(b.goods_sum_rub)} · Доставка РФ: ${fmtRub(b.rf_delivery)} (в себест.: ${esc(b.spread_delivery)})
-          ${b.note ? ' · 📝 ' + esc(b.note) : ''}
-        </div>
-      </div>
-    `).join('')
+      `;
+    }).join('')
     : '<p class="muted">Партий из РФ пока нет.</p>';
 }
 
@@ -928,18 +1222,33 @@ document.querySelectorAll('.nav-btn').forEach(btn =>
 );
 $('ord-filter-status').addEventListener('change', renderOrders);
 
-document.querySelectorAll('#batch-form input, #batch-form select').forEach(el =>
-  el.addEventListener('input', updateBatchPreview)
+['b-cny-rate', 'b-cargo-cost', 'b-cargo-cur', 'b-usd-rate', 'b-rf-delivery'].forEach(id =>
+  $(id).addEventListener('input', updateBatchPreview)
 );
-document.querySelectorAll('#edit-china-form input, #edit-china-form select').forEach(el =>
-  el.addEventListener('input', updateEditChinaPreview)
+['ec-cny-rate', 'ec-cargo-cost', 'ec-cargo-cur', 'ec-usd-rate', 'ec-rf-delivery'].forEach(id =>
+  $(id).addEventListener('input', updateEditChinaPreview)
 );
 
-$('btn-rf-add-size').addEventListener('click', () => addRfRowTo('rf-sizes-list', updateRfBatchPreview));
+$('btn-china-add-model').addEventListener('click', () => {
+  addChinaModelBlock('china-models-list', updateBatchPreview);
+  updateBatchPreview();
+});
+$('btn-ec-add-model').addEventListener('click', () => {
+  addChinaModelBlock('ec-models-list', updateEditChinaPreview);
+  updateEditChinaPreview();
+});
+
+$('btn-rf-add-model').addEventListener('click', () => {
+  addRfModelBlock('rf-models-list', updateRfBatchPreview);
+  updateRfBatchPreview();
+});
+$('btn-erf-add-model').addEventListener('click', () => {
+  addRfModelBlock('erf-models-list', updateEditRfPreview);
+  updateEditRfPreview();
+});
+
 $('rf-delivery').addEventListener('input', updateRfBatchPreview);
 $('rf-spread-delivery').addEventListener('change', updateRfBatchPreview);
-
-$('btn-erf-add-size').addEventListener('click', () => addRfRowTo('erf-sizes-list', updateEditRfPreview));
 $('erf-delivery').addEventListener('input', updateEditRfPreview);
 $('erf-spread-delivery').addEventListener('change', updateEditRfPreview);
 
@@ -962,17 +1271,19 @@ $('order-form').addEventListener('submit', e => {
 
 $('batch-form').addEventListener('submit', async e => {
   e.preventDefault();
-  const sizes = {};
-  document.querySelectorAll('.size-input').forEach(inp => {
-    sizes[inp.dataset.size] = Number(inp.value) || 0;
-  });
+  const models = collectChinaModels('china-models-list');
+  if (!models.length) {
+    toast('Укажите количество хотя бы для одного размера');
+    return;
+  }
+  if (models.some(m => !m.model)) {
+    toast('Заполните название модели');
+    return;
+  }
   const ok = await sendAction('addBatch', {
     date: $('b-date').value,
     name: $('b-name').value.trim(),
-    model: $('b-model').value.trim(),
-    color: $('b-color').value.trim(),
-    sizes,
-    price_cny: Number($('b-price-cny').value) || 0,
+    models,
     cny_rate: Number($('b-cny-rate').value) || 0,
     cargo_cost: Number($('b-cargo-cost').value) || 0,
     cargo_currency: $('b-cargo-cur').value,
@@ -981,25 +1292,30 @@ $('batch-form').addEventListener('submit', async e => {
     note: $('b-note').value.trim()
   });
   if (ok) {
-    document.querySelectorAll('.size-input').forEach(inp => inp.value = 0);
+    initChinaCreateForm();
+    $('b-cargo-cost').value = 0;
+    $('b-rf-delivery').value = 0;
+    $('b-note').value = '';
     updateBatchPreview();
   }
 });
 
 $('edit-china-form').addEventListener('submit', async e => {
   e.preventDefault();
-  const sizes = {};
-  document.querySelectorAll('.ec-size-input').forEach(inp => {
-    sizes[inp.dataset.size] = Number(inp.value) || 0;
-  });
+  const models = collectChinaModels('ec-models-list');
+  if (!models.length) {
+    toast('Укажите количество хотя бы для одного размера');
+    return;
+  }
+  if (models.some(m => !m.model)) {
+    toast('Заполните название модели');
+    return;
+  }
   const ok = await sendAction('editBatch', {
     batch_id: $('ec-id').value,
     date: $('ec-date').value,
     name: $('ec-name').value.trim(),
-    model: $('ec-model').value.trim(),
-    color: $('ec-color').value.trim(),
-    sizes,
-    price_cny: Number($('ec-price-cny').value) || 0,
+    models,
     cny_rate: Number($('ec-cny-rate').value) || 0,
     cargo_cost: Number($('ec-cargo-cost').value) || 0,
     cargo_currency: $('ec-cargo-cur').value,
@@ -1013,42 +1329,47 @@ $('edit-china-form').addEventListener('submit', async e => {
 
 $('rf-batch-form').addEventListener('submit', async e => {
   e.preventDefault();
-  const items = collectRfRows('rf-sizes-list');
-  if (!items.length) {
+  const models = collectRfModels('rf-models-list');
+  if (!models.length) {
     toast('Укажите количество и цену хотя бы для одного размера');
+    return;
+  }
+  if (models.some(m => !m.model)) {
+    toast('Заполните название модели');
     return;
   }
   const ok = await sendAction('addRfBatch', {
     date: $('rf-date').value,
     name: $('rf-name').value.trim(),
-    model: $('rf-model').value.trim(),
-    color: $('rf-color').value.trim(),
-    items,
+    models,
     rf_delivery: Number($('rf-delivery').value) || 0,
     spread_delivery: $('rf-spread-delivery').checked,
     note: $('rf-note').value.trim()
   });
   if (ok) {
-    initRfSizeRows();
+    initRfCreateForm();
     $('rf-delivery').value = 0;
     $('rf-note').value = '';
+    updateRfBatchPreview();
   }
 });
 
 $('edit-rf-form').addEventListener('submit', async e => {
   e.preventDefault();
-  const items = collectRfRows('erf-sizes-list');
-  if (!items.length) {
+  const models = collectRfModels('erf-models-list');
+  if (!models.length) {
     toast('Укажите количество хотя бы для одного размера');
+    return;
+  }
+  if (models.some(m => !m.model)) {
+    toast('Заполните название модели');
     return;
   }
   const ok = await sendAction('editRfBatch', {
     batch_id: $('erf-id').value,
     date: $('erf-date').value,
     name: $('erf-name').value.trim(),
-    model: $('erf-model').value.trim(),
-    color: $('erf-color').value.trim(),
-    items,
+    models,
     rf_delivery: Number($('erf-delivery').value) || 0,
     spread_delivery: $('erf-spread-delivery').checked,
     note: $('erf-note').value.trim(),
@@ -1081,6 +1402,6 @@ $('btn-refresh').addEventListener('click', loadData);
 const todayStr = new Date().toISOString().slice(0, 10);
 $('b-date').value = todayStr;
 $('rf-date').value = todayStr;
-updateBatchPreview();
-initRfSizeRows();
+initChinaCreateForm();
+initRfCreateForm();
 loadData();

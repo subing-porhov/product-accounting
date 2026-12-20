@@ -44,7 +44,7 @@
           <small class="muted">По себестоимости</small>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">Выручка (выкупы)</span>
+          <span class="kpi-label">Получено на руки</span>
           <strong id="kpi-revenue" class="kpi-val">0 ₽</strong>
           <small id="kpi-sold-count" class="muted">Продано: 0 шт</small>
         </div>
@@ -128,8 +128,8 @@
             <input id="ord-qty" type="number" min="1" value="1" required>
           </label>
           <label>
-            Цена продажи (₽)
-            <input id="ord-price" type="number" min="0" placeholder="4200" required>
+            Получу на руки (₽)
+            <input id="ord-price" type="number" min="0" placeholder="3900" required>
           </label>
           <label>
             Начальный статус
@@ -164,7 +164,7 @@
             <option value="В доставке">Только: В доставке</option>
             <option value="Возврат в пути">Только: Возврат в пути</option>
             <option value="Выкуплен">Только: Выкуплен</option>
-            <option value="archive">Архив (Отменён / Возвращён)</option>
+            <option value="archive">Архив (Возвращён)</option>
             <option value="all">Все заказы</option>
           </select>
         </div>
@@ -181,39 +181,20 @@
             Дата
             <input id="b-date" type="date" required>
           </label>
-          <label>
+          <label class="span-2">
             Название партии
-            <input id="b-name" type="text" placeholder="Декабрь #1" required>
-          </label>
-          <label>
-            Модель товара
-            <input id="b-model" type="text" placeholder="Zip-худи Adidas" required>
-          </label>
-          <label>
-            Цвет
-            <input id="b-color" type="text" placeholder="Чёрный" required>
-          </label>
-
-          <div class="span-full">
-            <span class="field-title">Количество по размерам (шт)</span>
-            <div class="sizes-row">
-              <label>XS <input class="size-input" data-size="XS" type="number" min="0" value="0"></label>
-              <label>S <input class="size-input" data-size="S" type="number" min="0" value="0"></label>
-              <label>M <input class="size-input" data-size="M" type="number" min="0" value="0"></label>
-              <label>L <input class="size-input" data-size="L" type="number" min="0" value="0"></label>
-              <label>XL <input class="size-input" data-size="XL" type="number" min="0" value="0"></label>
-              <label>XXL <input class="size-input" data-size="XXL" type="number" min="0" value="0"></label>
-            </div>
-          </div>
-
-          <label>
-            Цена закупа 1 шт (¥)
-            <input id="b-price-cny" type="number" step="0.1" min="0" placeholder="120" required>
+            <input id="b-name" type="text" placeholder="Декабрь посылка #1" required>
           </label>
           <label>
             Курс юаня (₽)
             <input id="b-cny-rate" type="number" step="0.01" min="0" value="13.5" required>
           </label>
+
+          <div class="span-full">
+            <div id="china-models-list" class="models-stack"></div>
+            <button type="button" id="btn-china-add-model" class="btn-add-model">+ Добавить ещё модель в партию</button>
+          </div>
+
           <label>
             Карго (за всю партию)
             <input id="b-cargo-cost" type="number" step="0.1" min="0" value="0" required>
@@ -233,13 +214,13 @@
             Доставка по РФ (₽)
             <input id="b-rf-delivery" type="number" min="0" value="0" required>
           </label>
-          <label class="span-2">
+          <label class="span-full">
             Примечание
-            <input id="b-note" type="text" placeholder="Поставщик 1688, вес 4 кг...">
+            <input id="b-note" type="text" placeholder="Поставщик 1688/Taobao, вес, карго...">
           </label>
 
           <div class="form-footer span-full">
-            <span id="b-calc-preview" class="preview-pill">Итого: 0 шт · Себестоимость: 0 ₽/шт</span>
+            <span id="b-calc-preview" class="preview-pill">Итого: 0 шт · Партия: 0 ₽</span>
             <button type="submit" class="btn btn-primary">Принять партию на склад</button>
           </div>
         </form>
@@ -260,43 +241,25 @@
             Дата
             <input id="rf-date" type="date" required>
           </label>
-          <label>
+          <label class="span-2">
             Название партии
-            <input id="rf-name" type="text" placeholder="Садовод / Авито опт #1" required>
+            <input id="rf-name" type="text" placeholder="Садовод / Опт РФ #1" required>
           </label>
           <label>
-            Модель товара
-            <input id="rf-model" type="text" placeholder="Джинсы Baggy" required>
-          </label>
-          <label>
-            Цвет
-            <input id="rf-color" type="text" placeholder="Синий" required>
+            Доставка по РФ (₽)
+            <input id="rf-delivery" type="number" min="0" value="0">
           </label>
 
           <div class="span-full">
-            <div class="row-between" style="margin-bottom:8px;">
-              <span class="field-title" style="margin:0;">Размеры, количество и цена за 1 шт (₽)</span>
-              <button type="button" id="btn-rf-add-size" class="btn btn-sm btn-outline">+ Свой размер</button>
-            </div>
-            <div class="rf-size-head">
-              <span>Размер</span>
-              <span>Кол-во (шт)</span>
-              <span>Цена 1 шт (₽)</span>
-              <span class="rf-sum-col">Сумма</span>
-              <span></span>
-            </div>
-            <div id="rf-sizes-list" class="rf-sizes-list"></div>
+            <div id="rf-models-list" class="models-stack"></div>
+            <button type="button" id="btn-rf-add-model" class="btn-add-model">+ Добавить ещё модель в партию</button>
           </div>
 
-          <label>
-            Доставка по РФ (₽, опционально)
-            <input id="rf-delivery" type="number" min="0" value="0">
-          </label>
           <label class="span-2">
             Примечание
             <input id="rf-note" type="text" placeholder="Поставщик, СДЭК, чек...">
           </label>
-          <label class="checkbox-inline" style="align-self:end; padding-bottom:8px;">
+          <label class="checkbox-inline span-2" style="align-self:end; padding-bottom:8px;">
             <input id="rf-spread-delivery" type="checkbox" checked>
             <span>Раскидать доставку в себест. каждой шт.</span>
           </label>
@@ -328,39 +291,20 @@
           Дата
           <input id="ec-date" type="date" required>
         </label>
-        <label>
+        <label class="span-2">
           Название партии
           <input id="ec-name" type="text" required>
-        </label>
-        <label>
-          Модель товара
-          <input id="ec-model" type="text" required>
-        </label>
-        <label>
-          Цвет
-          <input id="ec-color" type="text" required>
-        </label>
-
-        <div class="span-full">
-          <span class="field-title">Количество по размерам (шт)</span>
-          <div class="sizes-row">
-            <label>XS <input class="ec-size-input" data-size="XS" type="number" min="0" value="0"></label>
-            <label>S <input class="ec-size-input" data-size="S" type="number" min="0" value="0"></label>
-            <label>M <input class="ec-size-input" data-size="M" type="number" min="0" value="0"></label>
-            <label>L <input class="ec-size-input" data-size="L" type="number" min="0" value="0"></label>
-            <label>XL <input class="ec-size-input" data-size="XL" type="number" min="0" value="0"></label>
-            <label>XXL <input class="ec-size-input" data-size="XXL" type="number" min="0" value="0"></label>
-          </div>
-        </div>
-
-        <label>
-          Цена закупа 1 шт (¥)
-          <input id="ec-price-cny" type="number" step="0.1" min="0" required>
         </label>
         <label>
           Курс юаня (₽)
           <input id="ec-cny-rate" type="number" step="0.01" min="0" required>
         </label>
+
+        <div class="span-full">
+          <div id="ec-models-list" class="models-stack"></div>
+          <button type="button" id="btn-ec-add-model" class="btn-add-model">+ Добавить ещё модель в партию</button>
+        </div>
+
         <label>
           Карго (за всю партию)
           <input id="ec-cargo-cost" type="number" step="0.1" min="0" required>
@@ -380,7 +324,7 @@
           Доставка по РФ (₽)
           <input id="ec-rf-delivery" type="number" min="0" required>
         </label>
-        <label class="span-2">
+        <label class="span-full">
           Примечание
           <input id="ec-note" type="text">
         </label>
@@ -411,43 +355,25 @@
           Дата
           <input id="erf-date" type="date" required>
         </label>
-        <label>
+        <label class="span-2">
           Название партии
           <input id="erf-name" type="text" required>
         </label>
         <label>
-          Модель товара
-          <input id="erf-model" type="text" required>
-        </label>
-        <label>
-          Цвет
-          <input id="erf-color" type="text" required>
-        </label>
-
-        <div class="span-full">
-          <div class="row-between" style="margin-bottom:8px;">
-            <span class="field-title" style="margin:0;">Размеры, количество и цена за 1 шт (₽)</span>
-            <button type="button" id="btn-erf-add-size" class="btn btn-sm btn-outline">+ Свой размер</button>
-          </div>
-          <div class="rf-size-head">
-            <span>Размер</span>
-            <span>Кол-во (шт)</span>
-            <span>Цена 1 шт (₽)</span>
-            <span class="rf-sum-col">Сумма</span>
-            <span></span>
-          </div>
-          <div id="erf-sizes-list" class="rf-sizes-list"></div>
-        </div>
-
-        <label>
           Доставка по РФ (₽)
           <input id="erf-delivery" type="number" min="0" value="0">
         </label>
+
+        <div class="span-full">
+          <div id="erf-models-list" class="models-stack"></div>
+          <button type="button" id="btn-erf-add-model" class="btn-add-model">+ Добавить ещё модель в партию</button>
+        </div>
+
         <label class="span-2">
           Примечание
           <input id="erf-note" type="text">
         </label>
-        <label class="checkbox-inline" style="align-self:end; padding-bottom:8px;">
+        <label class="checkbox-inline span-2" style="align-self:end; padding-bottom:8px;">
           <input id="erf-spread-delivery" type="checkbox" checked>
           <span>Раскидать доставку в себест. каждой шт.</span>
         </label>
