@@ -24,7 +24,7 @@
   <nav class="tabs">
     <button class="nav-btn active" data-tab="dashboard">📊 Дашборд</button>
     <button class="nav-btn" data-tab="inventory">👕 Остатки</button>
-    <button class="nav-btn" data-tab="orders">🚚 Заказы</button>
+    <button class="nav-btn" data-tab="orders">🚚 Заказы <span id="tab-pack-badge" class="nav-pill hidden">0</span></button>
     <button class="nav-btn" data-tab="batches">🇨🇳 Партии Китай</button>
     <button class="nav-btn" data-tab="rf-batches">🇷🇺 Партии РФ</button>
   </nav>
@@ -36,7 +36,7 @@
         <div class="kpi-card">
           <span class="kpi-label">Всего на руках</span>
           <strong id="kpi-onhand" class="kpi-val">0 шт</strong>
-          <small id="kpi-split" class="muted">Свободно: 0 · В пути: 0</small>
+          <small id="kpi-split" class="muted">Свободно: 0 · В резерве/пути: 0</small>
         </div>
         <div class="kpi-card">
           <span class="kpi-label">Заморожено в товаре</span>
@@ -51,7 +51,7 @@
         <div class="kpi-card accent">
           <span class="kpi-label">Чистая прибыль</span>
           <strong id="kpi-profit" class="kpi-val">0 ₽</strong>
-          <small class="muted">Только по выкупленным</small>
+          <small class="muted">Только по проданным</small>
         </div>
       </div>
 
@@ -59,7 +59,10 @@
         <div class="card">
           <div class="card-head">
             <h2>Активные заказы и возвраты</h2>
-            <button class="btn btn-sm btn-primary" onclick="switchTab('orders')">+ Заказ</button>
+            <div style="display:flex; align-items:center; gap:8px;">
+              <button id="btn-dash-pack-filter" class="badge st-pack hidden" style="border:none; cursor:pointer;" onclick="openOrdersWithFilter('В сборке')">В сборке: 0</button>
+              <button class="btn btn-sm btn-primary" onclick="switchTab('orders')">+ Заказ</button>
+            </div>
           </div>
           <div id="dashboard-active-orders" class="stack-list"></div>
         </div>
@@ -76,7 +79,7 @@
     <!-- 2. ОСТАТКИ -->
     <section id="tab-inventory" class="tab-panel">
       <div class="card toolbar">
-        <input id="inv-search" type="search" placeholder="Поиск по модели, цвету, SKU...">
+        <input id="inv-search" type="search" placeholder="Поиск по модели, цвету, Unit ID...">
         <select id="inv-filter-size">
           <option value="">Все размеры</option>
           <option value="XS">XS</option>
@@ -102,11 +105,11 @@
             <tr>
               <th>Модель / Цвет</th>
               <th>Размер</th>
-              <th>Свободно</th>
-              <th>В пути</th>
+              <th>Свободно / Unit ID</th>
+              <th>В резерве / пути</th>
               <th>Продано</th>
               <th>Себест.</th>
-              <th>Правка</th>
+              <th>Удалить</th>
             </tr>
           </thead>
           <tbody id="inv-table-body"></tbody>
@@ -120,8 +123,10 @@
         <h2>Быстрый заказ</h2>
         <form id="order-form" class="form-grid">
           <label class="span-2">
-            Товар (модель · цвет · размер)
+            Поиск и выбор товара в наличии
+            <input id="ord-sku-search" type="search" placeholder="Фильтр по модели, цвету или размеру..." style="margin-bottom:6px;">
             <select id="ord-sku" required></select>
+            <small id="ord-empty-hint" class="empty-stock-hint hidden">Нет товаров в наличии — примите партию, чтобы оформить заказ.</small>
           </label>
           <label>
             Кол-во
@@ -134,14 +139,19 @@
           <label>
             Начальный статус
             <select id="ord-status">
-              <option value="Новый">Новый</option>
-              <option value="В доставке">В доставке (сразу в резерв)</option>
-              <option value="Выкуплен">Выкуплен (личная встреча)</option>
+              <option value="Новый">Новый (резерв)</option>
+              <option value="В сборке">В сборке (запакован)</option>
+              <option value="В доставке">В доставке (сдан в ПВЗ)</option>
+              <option value="Продано">Продано (личная встреча)</option>
             </select>
           </label>
-          <label class="span-2">
-            Ссылка Авито или номер заказа
-            <input id="ord-url" type="text" placeholder="Номер (70000000...) или ссылка https://www.avito.ru/...">
+          <label>
+            Код заказа Авито (штрих-код)
+            <input id="ord-avito-code" type="text" placeholder="Код для сканера ПВЗ">
+          </label>
+          <label>
+            Ссылка Авито или номер
+            <input id="ord-url" type="text" placeholder="Номер 7000... или ссылка">
           </label>
           <label>
             Примечание
@@ -149,7 +159,7 @@
           </label>
           <div class="form-footer span-full">
             <span id="ord-margin-preview" class="preview-pill">Прибыль: —</span>
-            <button type="submit" class="btn btn-primary">Создать заказ</button>
+            <button id="ord-submit-btn" type="submit" class="btn btn-primary">Создать заказ</button>
           </div>
         </form>
       </div>
@@ -157,17 +167,8 @@
       <div class="card">
         <div class="card-head">
           <h2>Список заказов</h2>
-          <select id="ord-filter-status" style="max-width:260px;">
-            <option value="active_all">Актуальные (без архива)</option>
-            <option value="in_progress">В работе (Новый / Доставка / Возврат)</option>
-            <option value="Новый">Только: Новый</option>
-            <option value="В доставке">Только: В доставке</option>
-            <option value="Возврат в пути">Только: Возврат в пути</option>
-            <option value="Выкуплен">Только: Выкуплен</option>
-            <option value="archive">Архив (Возвращён)</option>
-            <option value="all">Все заказы</option>
-          </select>
         </div>
+        <div id="orders-filter-chips" class="filter-chips"></div>
         <div id="orders-list" class="orders-grid"></div>
       </div>
     </section>
@@ -277,6 +278,43 @@
       </div>
     </section>
   </main>
+
+  <!-- МОДАЛКА ШТРИХ-КОДА ПВЗ (КОНТРАСТНЫЙ БЕЛЫЙ ФОН) -->
+  <div id="barcode-modal" class="modal modal-barcode-bg hidden">
+    <div class="barcode-sheet">
+      <div class="row-between" style="width:100%;">
+        <span id="barcode-order-meta" class="barcode-meta">Заказ</span>
+        <button id="btn-close-barcode" class="btn btn-sm btn-outline" type="button">✕ Закрыть</button>
+      </div>
+      <div class="barcode-scan-area">
+        <svg id="barcode-svg"></svg>
+        <div id="barcode-text" class="barcode-code-text"></div>
+      </div>
+      <div class="barcode-footer">
+        <button id="btn-edit-barcode-code" class="btn btn-sm btn-outline" type="button">✏️ Изменить код</button>
+        <button id="btn-close-barcode-bottom" class="btn btn-primary" type="button">Готово</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- МОДАЛКА ПОДТВЕРЖДЕНИЯ УДАЛЕНИЯ (АРХИВАЦИИ) МОДЕЛИ -->
+  <div id="archive-sku-modal" class="modal hidden">
+    <div class="modal-box">
+      <div class="row-between">
+        <h2 style="margin:0;">Удалить модель из остатков?</h2>
+        <button id="btn-close-archive" class="btn btn-sm btn-outline" type="button">✕</button>
+      </div>
+      <div id="archive-sku-info" class="archive-info-box"></div>
+      <div id="archive-sku-warn" class="muted"></div>
+      <div class="modal-actions">
+        <span></span>
+        <div style="display:flex; gap:8px;">
+          <button id="btn-cancel-archive" class="btn btn-outline" type="button">Отмена</button>
+          <button id="btn-confirm-archive" class="btn btn-danger" type="button">Удалить модель</button>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <!-- МОДАЛКА РЕДАКТИРОВАНИЯ ПАРТИИ КИТАЙ -->
   <div id="edit-china-modal" class="modal hidden">
@@ -416,6 +454,7 @@
 
   <div id="toast" class="toast hidden"></div>
 
+  <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

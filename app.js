@@ -1,15 +1,19 @@
 // ================= ХРАНИЛИЩЕ НАСТРОЕК =================
 const CFG_KEY = 'resell_cfg_v1';
-const DEMO_KEY = 'resell_demo_data_v1';
+const DEMO_KEY = 'resell_demo_data_v2';
 
 let config = JSON.parse(localStorage.getItem(CFG_KEY) || '{"url":"","key":""}');
-let state = { batches: [], rfBatches: [], inventory: [], orders: [], logs: [] };
+let state = { batches: [], rfBatches: [], inventory: [], orders: [], logs: [], unitSeq: 0 };
 let isBusy = false;
+let currentOrderFilter = 'active_all';
+let currentBarcodeOrderId = '';
+let pendingArchiveSku = '';
 
 const ARCHIVE_STATUSES = ['Отменён', 'Возвращён', 'Отмена / Возврат'];
 const DEFAULT_SIZES = ['XS', 'S', 'M', 'L', 'XL', 'XXL'];
 
 const DEMO_INITIAL = {
+  unitSeq: 5,
   batches: [
     {
       batch_id: 'B-001', date: '2026-12-15', name: 'Тестовая партия #1',
@@ -24,15 +28,16 @@ const DEMO_INITIAL = {
   ],
   rfBatches: [],
   inventory: [
-    { sku: 'SKU-001', model: 'Zip-худи Adidas Vintage', color: 'Чёрный', size: 'M', received_total: 2, in_delivery: 0, available: 2, sold: 0, unit_cost: 2220, last_batch_id: 'B-001' },
-    { sku: 'SKU-002', model: 'Zip-худи Adidas Vintage', color: 'Чёрный', size: 'L', received_total: 3, in_delivery: 1, available: 2, sold: 0, unit_cost: 2220, last_batch_id: 'B-001' }
+    { sku: 'SKU-001', model: 'Zip-худи Adidas Vintage', color: 'Чёрный', size: 'M', received_total: 2, in_delivery: 0, available: 2, sold: 0, unit_cost: 2220, last_batch_id: 'B-001', archived: false, available_unit_ids: ['001', '002'] },
+    { sku: 'SKU-002', model: 'Zip-худи Adidas Vintage', color: 'Чёрный', size: 'L', received_total: 3, in_delivery: 1, available: 2, sold: 0, unit_cost: 2220, last_batch_id: 'B-001', archived: false, available_unit_ids: ['004', '005'] }
   ],
   orders: [
     {
-      order_id: 'ORD-0001', date: '2026-12-16 14:20', sku: 'SKU-002',
+      order_id: '003', date: '2026-12-16 14:20', sku: 'SKU-002',
       model: 'Zip-худи Adidas Vintage', color: 'Чёрный', size: 'L', qty: 1,
-      sale_price: 3900, unit_cost: 2220, profit: 0, status: 'В доставке',
-      avito_url: 'https://www.avito.ru/', note: 'Авито Доставка (Яндекс)', updated_at: '2026-12-16 14:25'
+      sale_price: 3900, unit_cost: 2220, profit: 0, status: 'В сборке',
+      avito_url: 'https://www.avito.ru/', note: 'Авито Доставка (Яндекс)', updated_at: '2026-12-16 14:25',
+      unit_id: '003', avito_code: '7000575621035'
     }
   ],
   logs: []
@@ -50,6 +55,14 @@ function esc(str) {
     '"': '&' + 'quot;',
     "'": '&' + '#39;'
   }[m]));
+}
+
+function isFlagTrue(v) {
+  return v === true || String(v || '').trim().toUpperCase() === 'TRUE' || String(v || '').trim() === 'Да';
+}
+
+function isSoldStatus(s) {
+  return s === 'Продано' || s === 'Выкуплен';
 }
 
 function normalizeAvitoUrl(val) {
@@ -85,6 +98,12 @@ function toast(msg) {
 function switchTab(tabName) {
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tabName));
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === 'tab-' + tabName));
+}
+
+function openOrdersWithFilter(filterKey) {
+  currentOrderFilter = filterKey;
+  switchTab('orders');
+  renderOrders();
 }
 
 function skuKey(model, color, size) {
@@ -168,6 +187,33 @@ function getRfBatchModels(b) {
     color: b.color || '',
     items: items.map(it => ({ ...it, unit_cost_rub: Math.round(it.price + perUnit) }))
   }];
+}
+
+function toBase36Id(num) {
+  return Number(num).toString(36).toUpperCase().padStart(3, '0');
+}
+
+function allocateDemoUnitIds(count) {
+  let seq = Number(state.unitSeq) || 0;
+  const scan = raw => {
+    String(raw || '').split(/[,+\s]+/).forEach(t => {
+      const s = t.trim().toUpperCase();
+      if (/^[0-9A-Z]{3,4}$/.test(s)) {
+        const n = parseInt(s, 36);
+        if (!isNaN(n) && n > seq) seq = n;
+      }
+    });
+  };
+  (state.orders || []).forEach(o => { scan(o.order_id); scan(o.unit_id); });
+  (state.inventory || []).forEach(i => (i.available_unit_ids || []).forEach(scan));
+
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    seq += 1;
+    out.push(toBase36Id(seq));
+  }
+  state.unitSeq = seq;
+  return out;
 }
 
 function nextDemoId(list, field, prefix, padLen) {
@@ -265,35 +311,39 @@ async function sendAction(action, payload) {
 function setBusy(flag) {
   isBusy = flag;
   $('btn-refresh').disabled = flag;
-  document.querySelectorAll('button[type="submit"]').forEach(b => b.disabled = flag);
+  document.querySelectorAll('button[type="submit"]').forEach(b => {
+    if (b.id === 'ord-submit-btn' && !flag) return;
+    b.disabled = flag;
+  });
+  if (!flag) renderOrderSelect();
 }
 
 // ================= ЛОКАЛЬНАЯ КОПИЯ ЛОГИКИ ДЛЯ ДЕМО-РЕЖИМА =================
-function getStockState(st) {
-  if (st === 'В доставке' || st === 'Возврат в пути') return 'RESERVED';
-  if (st === 'Выкуплен') return 'SOLD';
+function getStockState(st, isLegacyUnreservedNew) {
+  if (isSoldStatus(st)) return 'SOLD';
+  if (st === 'В сборке' || st === 'В доставке' || st === 'Возврат в пути') return 'RESERVED';
+  if (st === 'Новый') return isLegacyUnreservedNew ? 'NONE' : 'RESERVED';
   return 'NONE';
 }
 
-function demoTransition(skuCode, qty, oldStatus, newStatus) {
-  const o = getStockState(oldStatus), n = getStockState(newStatus);
-  if (o === n) return;
+function demoTransition(skuCode, qty, oldState, newState) {
+  if (oldState === newState) return;
   const item = state.inventory.find(x => x.sku === skuCode);
   if (!item) throw new Error('Товар не найден');
 
-  if (o === 'NONE' && n === 'RESERVED') {
+  if (oldState === 'NONE' && newState === 'RESERVED') {
     if (item.available < qty) throw new Error(`Доступно только ${item.available} шт.`);
     item.available -= qty; item.in_delivery += qty;
-  } else if (o === 'RESERVED' && n === 'SOLD') {
+  } else if (oldState === 'RESERVED' && newState === 'SOLD') {
     item.in_delivery -= qty; item.sold += qty;
-  } else if (o === 'NONE' && n === 'SOLD') {
+  } else if (oldState === 'NONE' && newState === 'SOLD') {
     if (item.available < qty) throw new Error(`Доступно только ${item.available} шт.`);
     item.available -= qty; item.sold += qty;
-  } else if (o === 'RESERVED' && n === 'NONE') {
+  } else if (oldState === 'RESERVED' && newState === 'NONE') {
     item.in_delivery = Math.max(0, item.in_delivery - qty); item.available += qty;
-  } else if (o === 'SOLD' && n === 'NONE') {
+  } else if (oldState === 'SOLD' && newState === 'NONE') {
     item.sold = Math.max(0, item.sold - qty); item.available += qty;
-  } else if (o === 'SOLD' && n === 'RESERVED') {
+  } else if (oldState === 'SOLD' && newState === 'RESERVED') {
     item.sold = Math.max(0, item.sold - qty); item.in_delivery += qty;
   }
 }
@@ -364,17 +414,26 @@ function demoApplyBatchDiff(batchId, oldEntries, newEntries, updateOrders) {
     const newCost = demoComputeSkuUnitCost(e.model, e.color, e.size, e.fallbackCost);
 
     if (found) {
+      const wasArchived = isFlagTrue(found.archived);
       found.received_total = Math.max(0, (Number(found.received_total) || 0) + delta);
-      found.available = Math.max(0, (Number(found.available) || 0) + delta);
+      found.available = wasArchived && delta > 0 ? delta : Math.max(0, (Number(found.available) || 0) + delta);
       found.unit_cost = e.newQty > 0 ? newCost : (newCost || found.unit_cost);
       if (e.newQty > 0) found.last_batch_id = batchId;
+      if (wasArchived && delta > 0) found.archived = false;
+      if (!found.available_unit_ids) found.available_unit_ids = [];
+      if (delta > 0) {
+        found.available_unit_ids.push(...allocateDemoUnitIds(delta));
+      } else if (delta < 0) {
+        found.available_unit_ids.splice(Math.max(0, found.available_unit_ids.length + delta), Math.abs(delta));
+      }
       updatedCosts[found.sku] = found.unit_cost;
     } else if (delta > 0) {
       const sku = nextDemoId(state.inventory, 'sku', 'SKU-', 3);
       state.inventory.push({
         sku, model: e.model, color: e.color, size: e.size,
         received_total: delta, in_delivery: 0, available: delta, sold: 0,
-        unit_cost: newCost, last_batch_id: batchId
+        unit_cost: newCost, last_batch_id: batchId, archived: false,
+        available_unit_ids: allocateDemoUnitIds(delta)
       });
       updatedCosts[sku] = newCost;
     }
@@ -384,7 +443,7 @@ function demoApplyBatchDiff(batchId, oldEntries, newEntries, updateOrders) {
     state.orders.forEach(o => {
       if (updatedCosts[o.sku] !== undefined) {
         o.unit_cost = updatedCosts[o.sku];
-        o.profit = o.status === 'Выкуплен'
+        o.profit = isSoldStatus(o.status)
           ? Math.round((Number(o.sale_price) - o.unit_cost) * (Number(o.qty) || 1))
           : 0;
       }
@@ -545,52 +604,97 @@ function runDemoAction(action, p) {
     }
   }
 
-  if (action === 'adjustStock') {
+  if (action === 'archiveSku') {
     const item = state.inventory.find(x => x.sku === p.sku);
-    if (!item) throw new Error('SKU не найден');
-    if (item.available + p.delta < 0) throw new Error('Остаток не может быть меньше 0');
-    item.available += p.delta;
-    item.received_total += p.delta;
-    return `Остаток ${p.sku} изменён (${p.delta > 0 ? '+' : ''}${p.delta})`;
+    if (!item) throw new Error('Позиция не найдена');
+    if ((Number(item.in_delivery) || 0) > 0) {
+      throw new Error(`Нельзя удалить модель: в работе/доставке сейчас ${item.in_delivery} шт.`);
+    }
+    item.available = 0;
+    item.available_unit_ids = [];
+    item.archived = true;
+    return `Модель ${item.model} (${item.size}) перенесена в архив`;
   }
 
   if (action === 'createOrder') {
     const item = state.inventory.find(x => x.sku === p.sku);
-    if (!item) throw new Error('Выберите товар');
-    const qty = Number(p.qty) || 1;
-    demoTransition(p.sku, qty, 'Новый', p.status);
-    const id = nextDemoId(state.orders, 'order_id', 'ORD-', 4);
-    const profit = p.status === 'Выкуплен' ? Math.round((p.sale_price - item.unit_cost) * qty) : 0;
+    if (!item || isFlagTrue(item.archived)) throw new Error('Выберите доступный товар из остатков');
+    const qty = Math.max(1, Math.round(Number(p.qty) || 1));
+    const status = p.status || 'Новый';
+    const targetState = getStockState(status, false);
+    demoTransition(p.sku, qty, 'NONE', targetState);
+
+    if (!item.available_unit_ids) item.available_unit_ids = [];
+    const claimed = item.available_unit_ids.splice(0, qty);
+    if (claimed.length < qty) {
+      claimed.push(...allocateDemoUnitIds(qty - claimed.length));
+    }
+    const id = claimed.length === 1 ? claimed[0] : claimed.join('+');
+    const profit = isSoldStatus(status) ? Math.round((p.sale_price - item.unit_cost) * qty) : 0;
+
     state.orders.unshift({
       order_id: id, date: new Date().toISOString().slice(0, 16).replace('T', ' '),
       sku: item.sku, model: item.model, color: item.color, size: item.size,
       qty, sale_price: Number(p.sale_price), unit_cost: item.unit_cost, profit,
-      status: p.status, avito_url: p.avito_url, note: p.note, updated_at: ''
+      status, avito_url: p.avito_url, note: p.note, updated_at: '',
+      unit_id: claimed.join(', '), avito_code: (p.avito_code || '').trim()
     });
-    return `Заказ ${id} создан`;
+    return `Заказ #${id} создан (${status})`;
   }
 
   if (action === 'changeOrderStatus') {
-    const ord = state.orders.find(x => x.order_id === p.order_id);
+    const ord = state.orders.find(x => String(x.order_id) === String(p.order_id));
     if (!ord) throw new Error('Заказ не найден');
     if (ord.status === p.new_status) return `Статус уже «${p.new_status}»`;
-    demoTransition(ord.sku, Number(ord.qty) || 1, ord.status, p.new_status);
+    const qty = Number(ord.qty) || 1;
+    const isLegacy = (ord.status === 'Новый' && !ord.unit_id && String(ord.order_id).startsWith('ORD-'));
+    const oldState = getStockState(ord.status, isLegacy);
+    const newState = getStockState(p.new_status, false);
+    demoTransition(ord.sku, qty, oldState, newState);
+
+    const inv = state.inventory.find(x => x.sku === ord.sku);
+    if (inv) {
+      if (!inv.available_unit_ids) inv.available_unit_ids = [];
+      if (newState === 'NONE' && oldState !== 'NONE') {
+        inv.available_unit_ids.push(...allocateDemoUnitIds(qty));
+      } else if (oldState === 'NONE' && newState !== 'NONE') {
+        inv.available_unit_ids.splice(0, qty);
+      }
+    }
+
     const old = ord.status;
     ord.status = p.new_status;
-    ord.profit = p.new_status === 'Выкуплен' ? Math.round((ord.sale_price - ord.unit_cost) * (Number(ord.qty) || 1)) : 0;
-    if (p.new_status === 'Возвращён') return `${ord.order_id}: товар возвращён в наличие, заказ в архиве`;
-    return `${ord.order_id}: ${old} → ${p.new_status}`;
+    ord.profit = isSoldStatus(p.new_status) ? Math.round((ord.sale_price - ord.unit_cost) * qty) : 0;
+    if (p.new_status === 'Возвращён') return `#${ord.order_id}: товар возвращён в наличие с новым ID, заказ в архиве`;
+    return `#${ord.order_id}: ${old} → ${p.new_status}`;
+  }
+
+  if (action === 'updateOrderCode') {
+    const ord = state.orders.find(x => String(x.order_id) === String(p.order_id));
+    if (!ord) throw new Error('Заказ не найден');
+    ord.avito_code = String(p.avito_code || '').trim();
+    return ord.avito_code ? `Код Авито для #${ord.order_id} сохранён` : `Код Авито очищен`;
   }
 
   if (action === 'deleteOrder') {
-    const idx = state.orders.findIndex(x => x.order_id === p.order_id);
+    const idx = state.orders.findIndex(x => String(x.order_id) === String(p.order_id));
     if (idx === -1) throw new Error('Заказ не найден');
     const ord = state.orders[idx];
-    if (getStockState(ord.status) !== 'NONE') {
-      try { demoTransition(ord.sku, Number(ord.qty) || 1, ord.status, 'Новый'); } catch (e) {}
+    const qty = Number(ord.qty) || 1;
+    const isLegacy = (ord.status === 'Новый' && !ord.unit_id && String(ord.order_id).startsWith('ORD-'));
+    const curState = getStockState(ord.status, isLegacy);
+    if (curState !== 'NONE') {
+      try {
+        demoTransition(ord.sku, qty, curState, 'NONE');
+        const inv = state.inventory.find(x => x.sku === ord.sku);
+        if (inv) {
+          if (!inv.available_unit_ids) inv.available_unit_ids = [];
+          inv.available_unit_ids.push(...allocateDemoUnitIds(qty));
+        }
+      } catch (e) {}
     }
     state.orders.splice(idx, 1);
-    return `Заказ ${p.order_id} удалён`;
+    return `Заказ #${p.order_id} удалён`;
   }
 }
 
@@ -607,8 +711,10 @@ function renderAll() {
 function statusBadgeClass(s) {
   return {
     'Новый': 'st-low',
+    'В сборке': 'st-pack',
     'В доставке': 'st-blue',
     'Возврат в пути': 'st-return',
+    'Продано': 'st-ok',
     'Выкуплен': 'st-ok',
     'Отменён': 'st-gray',
     'Возвращён': 'st-gray',
@@ -616,56 +722,79 @@ function statusBadgeClass(s) {
   }[s] || 'st-gray';
 }
 
+function displayStatusLabel(s) {
+  return s === 'Выкуплен' ? 'Продано' : s;
+}
+
 function renderDashboard() {
   let avail = 0, deliv = 0, stockVal = 0, soldQty = 0;
   state.inventory.forEach(i => {
+    soldQty += Number(i.sold) || 0;
+    if (isFlagTrue(i.archived)) return;
     const a = Number(i.available) || 0;
     const d = Number(i.in_delivery) || 0;
     avail += a;
     deliv += d;
-    soldQty += Number(i.sold) || 0;
     stockVal += (a + d) * (Number(i.unit_cost) || 0);
   });
 
-  let revenue = 0, profit = 0;
+  let revenue = 0, profit = 0, packCount = 0;
   state.orders.forEach(o => {
-    if (o.status === 'Выкуплен') {
+    if (o.status === 'В сборке') packCount += 1;
+    if (isSoldStatus(o.status)) {
       revenue += (Number(o.sale_price) || 0) * (Number(o.qty) || 1);
       profit += Number(o.profit) || 0;
     }
   });
 
   $('kpi-onhand').textContent = `${avail + deliv} шт`;
-  $('kpi-split').textContent = `Свободно: ${avail} · В пути: ${deliv}`;
+  $('kpi-split').textContent = `Свободно: ${avail} · В резерве/пути: ${deliv}`;
   $('kpi-stock-value').textContent = fmtRub(stockVal);
   $('kpi-revenue').textContent = fmtRub(revenue);
   $('kpi-sold-count').textContent = `Продано: ${soldQty} шт`;
   $('kpi-profit').textContent = fmtRub(profit);
 
+  // Счётчики статуса "В сборке" в шапке вкладки и на дашборде
+  const tabBadge = $('tab-pack-badge');
+  tabBadge.textContent = packCount;
+  tabBadge.classList.toggle('hidden', packCount === 0);
+
+  const dashPackBtn = $('btn-dash-pack-filter');
+  dashPackBtn.textContent = `В сборке: ${packCount}`;
+  dashPackBtn.classList.toggle('hidden', packCount === 0);
+
   const activeOrders = state.orders.filter(o =>
-    o.status === 'Новый' || o.status === 'В доставке' || o.status === 'Возврат в пути'
+    o.status === 'Новый' || o.status === 'В сборке' || o.status === 'В доставке' || o.status === 'Возврат в пути'
   );
   $('dashboard-active-orders').innerHTML = activeOrders.length
-    ? activeOrders.slice(0, 8).map(o => `
-      <div class="item-card ${o.status === 'Возврат в пути' ? 'card-return' : ''}">
-        <div class="row-between">
-          <strong>${esc(o.model)} · ${esc(o.color)} (${esc(o.size)})</strong>
-          <span class="badge ${statusBadgeClass(o.status)}">${esc(o.status)}</span>
+    ? activeOrders.slice(0, 8).map(o => {
+      const cardExtra = o.status === 'Возврат в пути' ? 'card-return' : (o.status === 'В сборке' ? 'card-pack' : '');
+      const hasCode = Boolean(String(o.avito_code || '').trim());
+      return `
+        <div class="item-card ${cardExtra}">
+          <div class="row-between">
+            <span><span class="order-id-pill">#${esc(o.order_id)}</span> <strong>${esc(o.model)}</strong> · ${esc(o.color)} (${esc(o.size)})</span>
+            <span class="badge ${statusBadgeClass(o.status)}">${esc(displayStatusLabel(o.status))}</span>
+          </div>
+          <div class="row-between muted">
+            <span>На руки: <b>${fmtRub(o.sale_price)}</b></span>
+            <div style="display:flex; align-items:center; gap:8px;">
+              ${hasCode ? `<button class="btn-barcode" onclick="openBarcodeModal('${esc(o.order_id)}')">║█║ Показать код</button>` : ''}
+              ${safeUrl(o.avito_url) ? `<a class="avito-link" href="${esc(safeUrl(o.avito_url))}" target="_blank" rel="noopener">Авито ↗</a>` : ''}
+            </div>
+          </div>
+          ${o.status === 'Возврат в пути' ? `
+            <button class="btn-return-arrived" onclick="changeStatus('${esc(o.order_id)}', 'Возвращён')">
+              📦 Пришло на склад → вернуть в наличие
+            </button>
+          ` : ''}
         </div>
-        <div class="row-between muted">
-          <span>${esc(o.order_id)} · На руки: ${fmtRub(o.sale_price)}</span>
-          ${safeUrl(o.avito_url) ? `<a class="avito-link" href="${esc(safeUrl(o.avito_url))}" target="_blank" rel="noopener">Открыть Авито ↗</a>` : ''}
-        </div>
-        ${o.status === 'Возврат в пути' ? `
-          <button class="btn-return-arrived" onclick="changeStatus('${esc(o.order_id)}', 'Возвращён')">
-            📦 Пришло на склад → вернуть в наличие
-          </button>
-        ` : ''}
-      </div>
-    `).join('')
+      `;
+    }).join('')
     : '<p class="muted">Активных заказов и возвратов пока нет.</p>';
 
-  const sortedInv = [...state.inventory].sort((a, b) => (Number(b.sold) || 0) - (Number(a.sold) || 0)).slice(0, 6);
+  const activeInv = state.inventory.filter(i => !isFlagTrue(i.archived));
+  const sortedInv = [...activeInv].sort((a, b) => (Number(b.sold) || 0) - (Number(a.sold) || 0)).slice(0, 6);
   $('dashboard-top-items').innerHTML = sortedInv.length
     ? sortedInv.map(i => `
       <div class="row-between" style="padding:6px 0; border-bottom:1px solid var(--border);">
@@ -682,7 +811,9 @@ function renderInventory() {
   const fStock = $('inv-filter-stock').value;
 
   const list = state.inventory.filter(i => {
-    const text = `${i.sku} ${i.model} ${i.color} ${i.size}`.toLowerCase();
+    if (isFlagTrue(i.archived)) return false;
+    const unitIdsText = (i.available_unit_ids || []).join(' ');
+    const text = `${i.sku} ${i.model} ${i.color} ${i.size} ${unitIdsText}`.toLowerCase();
     if (q && !text.includes(q)) return false;
     if (fSize && String(i.size).toUpperCase() !== fSize) return false;
     const av = Number(i.available) || 0;
@@ -696,17 +827,27 @@ function renderInventory() {
     ? list.map(i => {
       const av = Number(i.available) || 0;
       const stClass = av === 0 ? 'st-out' : av === 1 ? 'st-low' : 'st-ok';
+      const uIds = Array.isArray(i.available_unit_ids) ? i.available_unit_ids : [];
+      const shownIds = uIds.slice(0, 8);
+      const restIds = uIds.length - shownIds.length;
       return `
         <tr>
           <td><strong>${esc(i.model)}</strong><br><span class="muted">${esc(i.color)} · ${esc(i.sku)}</span></td>
           <td><b>${esc(i.size)}</b></td>
-          <td><span class="badge ${stClass}">${av} шт</span></td>
+          <td>
+            <span class="badge ${stClass}">${av} шт</span>
+            ${shownIds.length ? `
+              <div class="unit-tags">
+                ${shownIds.map(id => `<span class="unit-tag">${esc(id)}</span>`).join('')}
+                ${restIds > 0 ? `<span class="unit-tag">+${restIds}</span>` : ''}
+              </div>
+            ` : ''}
+          </td>
           <td>${i.in_delivery}</td>
           <td>${i.sold}</td>
           <td>${fmtRub(i.unit_cost)}</td>
           <td>
-            <button class="btn btn-sm btn-outline" onclick="adjustStock('${esc(i.sku)}', -1)">−1</button>
-            <button class="btn btn-sm btn-outline" onclick="adjustStock('${esc(i.sku)}', 1)">+1</button>
+            <button class="btn-icon-del" title="Удалить (архивировать) модель" onclick="openArchiveSkuModal('${esc(i.sku)}')">🗑️</button>
           </td>
         </tr>
       `;
@@ -714,26 +855,84 @@ function renderInventory() {
     : '<tr><td colspan="7" class="muted">Ничего не найдено</td></tr>';
 }
 
-function adjustStock(sku, delta) {
-  sendAction('adjustStock', { sku, delta, reason: 'Быстрая кнопка' });
+// ================= МОДАЛКА АРХИВАЦИИ МОДЕЛИ =================
+function openArchiveSkuModal(sku) {
+  const item = state.inventory.find(x => x.sku === sku);
+  if (!item) return;
+  pendingArchiveSku = sku;
+
+  const inDeliv = Number(item.in_delivery) || 0;
+  const avail = Number(item.available) || 0;
+
+  $('archive-sku-info').innerHTML = `
+    <strong>${esc(item.model)}</strong> · ${esc(item.color || 'Без цвета')} · Размер <b>${esc(item.size)}</b><br>
+    <span class="muted">${esc(item.sku)} · Продано ранее: ${item.sold} шт · Свободно: ${avail} шт · В резерве/пути: ${inDeliv} шт</span>
+  `;
+
+  const confirmBtn = $('btn-confirm-archive');
+  if (inDeliv > 0) {
+    $('archive-sku-warn').innerHTML = `<span style="color:var(--red); font-weight:600;">Нельзя удалить: сейчас в заказах/доставке ${inDeliv} шт. Сначала завершите или удалите активные заказы по этой позиции.</span>`;
+    confirmBtn.disabled = true;
+  } else {
+    $('archive-sku-warn').textContent = avail > 0
+      ? `Модель и оставшиеся ${avail} шт скроются из «Остатков» и списка выбора в заказах. Вся история прошлых продаж и прибыль сохранятся.`
+      : 'Модель скроется из «Остатков» и списка выбора в заказах. Вся история продаж и финансовая статистика сохранятся.';
+    confirmBtn.disabled = false;
+  }
+
+  $('archive-sku-modal').classList.remove('hidden');
 }
 
+// ================= УМНЫЙ ВЫБОР МОДЕЛИ В БЫСТРОМ ЗАКАЗЕ =================
 function renderOrderSelect() {
   const sel = $('ord-sku');
   const prev = sel.value;
-  sel.innerHTML = state.inventory.length
-    ? state.inventory.map(i =>
-        `<option value="${esc(i.sku)}">${esc(i.model)} · ${esc(i.color)} · ${esc(i.size)} (свободно: ${i.available} | себест: ${i.unit_cost} ₽)</option>`
-      ).join('')
-    : '<option value="">Сначала добавьте партию</option>';
-  if (prev) sel.value = prev;
+  const searchEl = $('ord-sku-search');
+  const q = (searchEl ? searchEl.value : '').trim().toLowerCase();
+
+  const inStockAll = state.inventory.filter(i => !isFlagTrue(i.archived) && (Number(i.available) || 0) > 0);
+  const filtered = q
+    ? inStockAll.filter(i => `${i.model} ${i.color} ${i.size} ${i.sku}`.toLowerCase().includes(q))
+    : inStockAll;
+
+  const emptyHint = $('ord-empty-hint');
+  const submitBtn = $('ord-submit-btn');
+
+  if (inStockAll.length === 0) {
+    sel.innerHTML = '<option value="">Нет товаров в наличии</option>';
+    sel.disabled = true;
+    emptyHint.classList.remove('hidden');
+    if (submitBtn) submitBtn.disabled = true;
+  } else if (filtered.length === 0) {
+    sel.innerHTML = '<option value="">По поиску ничего не найдено</option>';
+    sel.disabled = false;
+    emptyHint.classList.add('hidden');
+    if (submitBtn) submitBtn.disabled = true;
+  } else {
+    sel.disabled = false;
+    emptyHint.classList.add('hidden');
+    sel.innerHTML = filtered.map(i => {
+      const nextUid = (i.available_unit_ids && i.available_unit_ids[0]) ? ` · ID: ${i.available_unit_ids[0]}` : '';
+      return `<option value="${esc(i.sku)}">${esc(i.model)} · ${esc(i.color)} · ${esc(i.size)} (свободно: ${i.available} | себ: ${i.unit_cost} ₽${esc(nextUid)})</option>`;
+    }).join('');
+    if (prev && filtered.some(i => i.sku === prev)) sel.value = prev;
+    if (submitBtn && !isBusy) submitBtn.disabled = false;
+  }
+
   updateOrderMarginPreview();
 }
 
 function updateOrderMarginPreview() {
   const item = state.inventory.find(x => x.sku === $('ord-sku').value);
+  const qtyInput = $('ord-qty');
+  if (item) {
+    qtyInput.max = Math.max(1, Number(item.available) || 1);
+  } else {
+    qtyInput.removeAttribute('max');
+  }
+
   const price = Number($('ord-price').value) || 0;
-  const qty = Number($('ord-qty').value) || 1;
+  const qty = Number(qtyInput.value) || 1;
   if (!item || !price) {
     $('ord-margin-preview').textContent = 'Прибыль: —';
     return;
@@ -742,14 +941,60 @@ function updateOrderMarginPreview() {
   $('ord-margin-preview').textContent = `Чистая прибыль: ${margin >= 0 ? '+' : ''}${fmtRub(margin)}`;
 }
 
+// ================= ЗАКАЗЫ + ФИЛЬТРЫ СО СЧЁТЧИКАМИ =================
+function renderOrderFilterChips() {
+  const counts = {
+    active_all: 0,
+    'Новый': 0,
+    'В сборке': 0,
+    'В доставке': 0,
+    'Возврат в пути': 0,
+    'Продано': 0,
+    archive: 0
+  };
+
+  state.orders.forEach(o => {
+    const isArch = ARCHIVE_STATUSES.includes(o.status);
+    if (!isArch) counts.active_all += 1;
+    if (isArch) counts.archive += 1;
+    else if (isSoldStatus(o.status)) counts['Продано'] += 1;
+    else if (counts[o.status] !== undefined) counts[o.status] += 1;
+  });
+
+  const defs = [
+    { key: 'active_all', label: 'Актуальные' },
+    { key: 'Новый', label: 'Новый' },
+    { key: 'В сборке', label: '📦 В сборке', extraClass: 'chip-pack' },
+    { key: 'В доставке', label: 'В доставке' },
+    { key: 'Возврат в пути', label: '↩️ Возврат' },
+    { key: 'Продано', label: 'Продано' },
+    { key: 'archive', label: 'Архив' }
+  ];
+
+  $('orders-filter-chips').innerHTML = defs.map(d => `
+    <button type="button"
+      class="chip ${d.extraClass || ''} ${currentOrderFilter === d.key ? 'active' : ''}"
+      onclick="setOrderFilter('${d.key}')">
+      <span>${d.label}</span>
+      <span class="chip-count">${counts[d.key] || 0}</span>
+    </button>
+  `).join('');
+}
+
+function setOrderFilter(filterKey) {
+  currentOrderFilter = filterKey;
+  renderOrders();
+}
+
 function renderOrders() {
-  const filter = $('ord-filter-status').value;
+  renderOrderFilterChips();
+
+  const filter = currentOrderFilter;
   const list = state.orders.filter(o => {
     const isArch = ARCHIVE_STATUSES.includes(o.status);
     if (filter === 'active_all') return !isArch;
-    if (filter === 'in_progress') return o.status === 'Новый' || o.status === 'В доставке' || o.status === 'Возврат в пути';
     if (filter === 'archive') return isArch;
-    if (filter === 'all') return true;
+    if (filter === 'Продано') return isSoldStatus(o.status);
     return o.status === filter;
   });
 
@@ -757,15 +1002,18 @@ function renderOrders() {
     ? list.map(o => {
       const link = safeUrl(o.avito_url);
       const isReturn = o.status === 'Возврат в пути';
+      const isPack = o.status === 'В сборке';
       const isArch = ARCHIVE_STATUSES.includes(o.status);
-      const cardExtra = isReturn ? 'card-return' : (isArch ? 'card-archive' : '');
+      const cardExtra = isReturn ? 'card-return' : (isPack ? 'card-pack' : (isArch ? 'card-archive' : ''));
+      const code = String(o.avito_code || '').trim();
+      const soldCurrent = isSoldStatus(o.status);
 
       return `
         <div class="item-card ${cardExtra}">
           <div class="row-between">
-            <strong>${esc(o.order_id)}</strong>
+            <span class="order-id-pill">#${esc(o.order_id)}</span>
             <div style="display:flex; align-items:center; gap:6px;">
-              <span class="badge ${statusBadgeClass(o.status)}">${esc(o.status)}</span>
+              <span class="badge ${statusBadgeClass(o.status)}">${esc(displayStatusLabel(o.status))}</span>
               <button class="btn-icon-del" title="Удалить заказ полностью" onclick="deleteOrder('${esc(o.order_id)}')">🗑️</button>
             </div>
           </div>
@@ -775,7 +1023,14 @@ function renderOrders() {
             <span>Прибыль: <b style="color:${Number(o.profit) > 0 ? 'var(--green)' : 'inherit'}">${fmtRub(o.profit)}</b></span>
           </div>
           ${o.note ? `<div class="muted">📝 ${esc(o.note)}</div>` : ''}
-          ${link ? `<a class="avito-link" href="${esc(link)}" target="_blank" rel="noopener">🔗 Открыть заказ в Авито ↗</a>` : ''}
+
+          <div class="row-between">
+            ${code
+              ? `<button type="button" class="btn-barcode" onclick="openBarcodeModal('${esc(o.order_id)}')">║█║ Показать код</button>`
+              : `<button type="button" class="btn btn-sm btn-outline" onclick="promptEditAvitoCode('${esc(o.order_id)}')">+ Код Авито</button>`
+            }
+            ${link ? `<a class="avito-link" href="${esc(link)}" target="_blank" rel="noopener">🔗 Открыть Авито ↗</a>` : ''}
+          </div>
 
           ${isReturn ? `
             <button class="btn-return-arrived" onclick="changeStatus('${esc(o.order_id)}', 'Возвращён')">
@@ -785,8 +1040,9 @@ function renderOrders() {
 
           <div class="status-btns">
             <button class="${o.status === 'Новый' ? 'current' : ''}" onclick="changeStatus('${esc(o.order_id)}', 'Новый')">Новый</button>
+            <button class="btn-st-pack ${o.status === 'В сборке' ? 'current' : ''}" onclick="changeStatus('${esc(o.order_id)}', 'В сборке')">В сборке</button>
             <button class="${o.status === 'В доставке' ? 'current' : ''}" onclick="changeStatus('${esc(o.order_id)}', 'В доставке')">В доставке</button>
-            <button class="${o.status === 'Выкуплен' ? 'current' : ''}" onclick="changeStatus('${esc(o.order_id)}', 'Выкуплен')">Выкуплен</button>
+            <button class="${soldCurrent ? 'current' : ''}" onclick="changeStatus('${esc(o.order_id)}', 'Продано')">Продано</button>
             <button class="btn-st-return ${o.status === 'Возврат в пути' ? 'current' : ''}" onclick="changeStatus('${esc(o.order_id)}', 'Возврат в пути')">↩️ Возврат</button>
           </div>
         </div>
@@ -800,10 +1056,68 @@ function changeStatus(orderId, newStatus) {
 }
 
 function deleteOrder(orderId) {
-  if (!confirm(`Удалить заказ ${orderId} полностью?\nЕсли товар был в доставке или продан, он вернётся в свободный остаток.`)) {
+  if (!confirm(`Удалить заказ #${orderId} полностью?\nЕсли товар был в резерве, доставке или продан, он вернётся на склад с новым Unit ID.`)) {
     return;
   }
   sendAction('deleteOrder', { order_id: orderId });
+}
+
+// ================= ОКНО ШТРИХ-КОДА ПВЗ (JSBARCODE CODE128) =================
+function openBarcodeModal(orderId) {
+  const ord = state.orders.find(x => String(x.order_id) === String(orderId));
+  if (!ord) return;
+  const code = String(ord.avito_code || '').trim();
+  if (!code) {
+    promptEditAvitoCode(orderId);
+    return;
+  }
+  if (!/^[\x20-\x7E]+$/.test(code)) {
+    toast('Код содержит недопустимые для штрих-кода символы (используйте цифры и латиницу)');
+    return;
+  }
+  if (typeof JsBarcode === 'undefined') {
+    toast('Библиотека штрих-кодов не загрузилась — проверьте интернет');
+    return;
+  }
+
+  currentBarcodeOrderId = String(ord.order_id);
+  $('barcode-order-meta').textContent = `#${ord.order_id} · ${ord.model} (${ord.size})`;
+  $('barcode-text').textContent = code;
+  $('barcode-svg').innerHTML = '';
+
+  try {
+    JsBarcode('#barcode-svg', code, {
+      format: 'CODE128',
+      lineColor: '#000000',
+      background: '#ffffff',
+      width: 2.6,
+      height: 115,
+      margin: 24,
+      displayValue: false
+    });
+  } catch (err) {
+    toast('Не удалось построить штрих-код: ' + err.message);
+    return;
+  }
+
+  $('barcode-modal').classList.remove('hidden');
+}
+
+async function promptEditAvitoCode(orderId) {
+  const ord = state.orders.find(x => String(x.order_id) === String(orderId));
+  const current = ord ? String(ord.avito_code || '') : '';
+  const next = prompt(`Введите код заказа Авито для #${orderId} (цифры/латиница):`, current);
+  if (next === null) return;
+  const trimmed = next.trim();
+  if (trimmed && !/^[\x20-\x7E]+$/.test(trimmed)) {
+    toast('Для штрих-кода CODE128 используйте только цифры и латинские символы');
+    return;
+  }
+  const ok = await sendAction('updateOrderCode', { order_id: orderId, avito_code: trimmed });
+  if (ok && !$('barcode-modal').classList.contains('hidden')) {
+    if (trimmed) openBarcodeModal(orderId);
+    else $('barcode-modal').classList.add('hidden');
+  }
 }
 
 // ================= ПАРТИИ КИТАЙ (МУЛЬТИ-МОДЕЛЬНЫЕ ФОРМЫ) =================
@@ -1217,10 +1531,10 @@ document.querySelectorAll('.nav-btn').forEach(btn =>
 ['inv-search', 'inv-filter-size', 'inv-filter-stock'].forEach(id =>
   $(id).addEventListener('input', renderInventory)
 );
+$('ord-sku-search').addEventListener('input', renderOrderSelect);
 ['ord-sku', 'ord-price', 'ord-qty'].forEach(id =>
   $(id).addEventListener('input', updateOrderMarginPreview)
 );
-$('ord-filter-status').addEventListener('change', renderOrders);
 
 ['b-cny-rate', 'b-cargo-cost', 'b-cargo-cur', 'b-usd-rate', 'b-rf-delivery'].forEach(id =>
   $(id).addEventListener('input', updateBatchPreview)
@@ -1255,18 +1569,54 @@ $('erf-spread-delivery').addEventListener('change', updateEditRfPreview);
 $('btn-close-ec').addEventListener('click', () => $('edit-china-modal').classList.add('hidden'));
 $('btn-close-erf').addEventListener('click', () => $('edit-rf-modal').classList.add('hidden'));
 
-$('order-form').addEventListener('submit', e => {
+// Модалка штрих-кода
+$('btn-close-barcode').addEventListener('click', () => $('barcode-modal').classList.add('hidden'));
+$('btn-close-barcode-bottom').addEventListener('click', () => $('barcode-modal').classList.add('hidden'));
+$('btn-edit-barcode-code').addEventListener('click', () => {
+  if (currentBarcodeOrderId) promptEditAvitoCode(currentBarcodeOrderId);
+});
+
+// Модалка архивации модели
+const closeArchiveModal = () => {
+  $('archive-sku-modal').classList.add('hidden');
+  pendingArchiveSku = '';
+};
+$('btn-close-archive').addEventListener('click', closeArchiveModal);
+$('btn-cancel-archive').addEventListener('click', closeArchiveModal);
+$('btn-confirm-archive').addEventListener('click', async () => {
+  if (!pendingArchiveSku) return;
+  const sku = pendingArchiveSku;
+  const ok = await sendAction('archiveSku', { sku });
+  if (ok) closeArchiveModal();
+});
+
+$('order-form').addEventListener('submit', async e => {
   e.preventDefault();
-  sendAction('createOrder', {
-    sku: $('ord-sku').value,
+  const sku = $('ord-sku').value;
+  if (!sku) {
+    toast('Нет товаров в наличии');
+    return;
+  }
+  const avitoCode = $('ord-avito-code').value.trim();
+  if (avitoCode && !/^[\x20-\x7E]+$/.test(avitoCode)) {
+    toast('Код для штрих-кода должен содержать только цифры и латиницу');
+    return;
+  }
+  const ok = await sendAction('createOrder', {
+    sku,
     qty: Number($('ord-qty').value) || 1,
     sale_price: Number($('ord-price').value) || 0,
     status: $('ord-status').value,
+    avito_code: avitoCode,
     avito_url: normalizeAvitoUrl($('ord-url').value),
     note: $('ord-note').value.trim()
   });
-  $('ord-url').value = '';
-  $('ord-note').value = '';
+  if (ok) {
+    $('ord-avito-code').value = '';
+    $('ord-url').value = '';
+    $('ord-note').value = '';
+    $('ord-qty').value = 1;
+  }
 });
 
 $('batch-form').addEventListener('submit', async e => {
