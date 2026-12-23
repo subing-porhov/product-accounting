@@ -1,8 +1,36 @@
-// ================= ХРАНИЛИЩЕ НАСТРОЕК =================
+// ================= ХРАНИЛИЩЕ НАСТРОЕК (БЕЗОПАСНОЕ ЧТЕНИЕ/ЗАПИСЬ) =================
 const CFG_KEY = 'resell_cfg_v1';
 const DEMO_KEY = 'resell_demo_data_v2';
 
-let config = JSON.parse(localStorage.getItem(CFG_KEY) || '{"url":"","key":""}');
+function safeStorageGet(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : fallback;
+  } catch (err) {
+    console.warn(`Ошибка чтения ${key} из localStorage, используется откат:`, err);
+    return fallback;
+  }
+}
+
+function safeStorageSet(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch (err) {
+    console.warn(`Ошибка записи ${key} в localStorage:`, err);
+  }
+}
+
+function safeStorageRemove(key) {
+  try {
+    localStorage.removeItem(key);
+  } catch (err) {
+    console.warn(`Ошибка удаления ${key} из localStorage:`, err);
+  }
+}
+
+let config = safeStorageGet(CFG_KEY, { url: '', key: '' });
 let state = { batches: [], rfBatches: [], inventory: [], orders: [], logs: [], unitSeq: 0 };
 let isBusy = false;
 let currentOrderFilter = 'active_all';
@@ -230,7 +258,7 @@ function nextDemoId(list, field, prefix, padLen) {
 
 // ================= API СЛОЙ (GOOGLE SHEETS ИЛИ ДЕМО) =================
 function isLiveMode() {
-  return Boolean(config.url && config.url.trim());
+  return Boolean(config && config.url && String(config.url).trim());
 }
 
 function updateBadge() {
@@ -247,17 +275,21 @@ function updateBadge() {
 async function loadData() {
   updateBadge();
   if (!isLiveMode()) {
-    const saved = localStorage.getItem(DEMO_KEY);
-    state = saved ? JSON.parse(saved) : structuredClone(DEMO_INITIAL);
-    if (!state.rfBatches) state.rfBatches = [];
-    localStorage.setItem(DEMO_KEY, JSON.stringify(state));
+    const saved = safeStorageGet(DEMO_KEY, null);
+    state = (saved && Array.isArray(saved.inventory) && Array.isArray(saved.orders))
+      ? saved
+      : structuredClone(DEMO_INITIAL);
+    if (!Array.isArray(state.batches)) state.batches = [];
+    if (!Array.isArray(state.rfBatches)) state.rfBatches = [];
+    if (!Array.isArray(state.logs)) state.logs = [];
+    safeStorageSet(DEMO_KEY, state);
     renderAll();
     return;
   }
 
   try {
     setBusy(true);
-    const url = `${config.url}?key=${encodeURIComponent(config.key)}`;
+    const url = `${config.url}?key=${encodeURIComponent(config.key || '')}`;
     const res = await fetch(url);
     const json = await res.json();
     if (!json.ok) throw new Error(json.error || 'Ошибка загрузки');
@@ -276,7 +308,7 @@ async function sendAction(action, payload) {
   if (!isLiveMode()) {
     try {
       const msg = runDemoAction(action, payload);
-      localStorage.setItem(DEMO_KEY, JSON.stringify(state));
+      safeStorageSet(DEMO_KEY, state);
       renderAll();
       toast(msg);
       return true;
@@ -291,7 +323,7 @@ async function sendAction(action, payload) {
     const res = await fetch(config.url, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ key: config.key, action, payload })
+      body: JSON.stringify({ key: config.key || '', action, payload })
     });
     const json = await res.json();
     if (!json.ok) throw new Error(json.error || 'Ошибка операции');
@@ -329,12 +361,13 @@ function getStockState(st, isLegacyUnreservedNew) {
 function demoTransition(skuCode, qty, oldState, newState) {
   if (oldState === newState) return;
   const item = state.inventory.find(x => x.sku === skuCode);
-  if (!item) throw new Error('Товар не найден');
+  if (!item) throw new Error('Товар не найден в Остатках: ' + skuCode);
 
   if (oldState === 'NONE' && newState === 'RESERVED') {
     if (item.available < qty) throw new Error(`Доступно только ${item.available} шт.`);
     item.available -= qty; item.in_delivery += qty;
   } else if (oldState === 'RESERVED' && newState === 'SOLD') {
+    if (item.in_delivery < qty) throw new Error('Ошибка резерва: недостаточно товара в резерве/пути');
     item.in_delivery -= qty; item.sold += qty;
   } else if (oldState === 'NONE' && newState === 'SOLD') {
     if (item.available < qty) throw new Error(`Доступно только ${item.available} шт.`);
@@ -622,13 +655,13 @@ function runDemoAction(action, p) {
     const qty = Math.max(1, Math.round(Number(p.qty) || 1));
     const status = p.status || 'Новый';
     const targetState = getStockState(status, false);
-    demoTransition(p.sku, qty, 'NONE', targetState);
 
-    if (!item.available_unit_ids) item.available_unit_ids = [];
-    const claimed = item.available_unit_ids.splice(0, qty);
-    if (claimed.length < qty) {
-      claimed.push(...allocateDemoUnitIds(qty - claimed.length));
+    if (!Array.isArray(item.available_unit_ids) || item.available_unit_ids.length < qty) {
+      throw new Error(`Рассинхрон единиц по ${item.sku}: требуется ${qty}, доступно ID: ${(item.available_unit_ids || []).length}`);
     }
+
+    demoTransition(p.sku, qty, 'NONE', targetState);
+    const claimed = item.available_unit_ids.splice(0, qty);
     const id = claimed.length === 1 ? claimed[0] : claimed.join('+');
     const profit = isSoldStatus(status) ? Math.round((p.sale_price - item.unit_cost) * qty) : 0;
 
@@ -650,15 +683,23 @@ function runDemoAction(action, p) {
     const isLegacy = (ord.status === 'Новый' && !ord.unit_id && String(ord.order_id).startsWith('ORD-'));
     const oldState = getStockState(ord.status, isLegacy);
     const newState = getStockState(p.new_status, false);
-    demoTransition(ord.sku, qty, oldState, newState);
 
     const inv = state.inventory.find(x => x.sku === ord.sku);
+    if (oldState === 'NONE' && newState !== 'NONE') {
+      if (!inv || !Array.isArray(inv.available_unit_ids) || inv.available_unit_ids.length < qty) {
+        throw new Error(`Рассинхрон единиц по ${ord.sku}: недостаточно свободных Unit ID`);
+      }
+    }
+
+    demoTransition(ord.sku, qty, oldState, newState);
+
     if (inv) {
       if (!inv.available_unit_ids) inv.available_unit_ids = [];
       if (newState === 'NONE' && oldState !== 'NONE') {
         inv.available_unit_ids.push(...allocateDemoUnitIds(qty));
       } else if (oldState === 'NONE' && newState !== 'NONE') {
-        inv.available_unit_ids.splice(0, qty);
+        const bound = inv.available_unit_ids.splice(0, qty);
+        ord.unit_id = bound.join(', ');
       }
     }
 
@@ -676,23 +717,24 @@ function runDemoAction(action, p) {
     return ord.avito_code ? `Код Авито для #${ord.order_id} сохранён` : `Код Авито очищен`;
   }
 
+  // Безопасное удаление заказа в демо-режиме: без пустого catch
   if (action === 'deleteOrder') {
     const idx = state.orders.findIndex(x => String(x.order_id) === String(p.order_id));
     if (idx === -1) throw new Error('Заказ не найден');
     const ord = state.orders[idx];
-    const qty = Number(ord.qty) || 1;
+    const qty = Math.max(1, Math.round(Number(ord.qty) || 1));
     const isLegacy = (ord.status === 'Новый' && !ord.unit_id && String(ord.order_id).startsWith('ORD-'));
     const curState = getStockState(ord.status, isLegacy);
+
     if (curState !== 'NONE') {
-      try {
-        demoTransition(ord.sku, qty, curState, 'NONE');
-        const inv = state.inventory.find(x => x.sku === ord.sku);
-        if (inv) {
-          if (!inv.available_unit_ids) inv.available_unit_ids = [];
-          inv.available_unit_ids.push(...allocateDemoUnitIds(qty));
-        }
-      } catch (e) {}
+      demoTransition(ord.sku, qty, curState, 'NONE');
+      const inv = state.inventory.find(x => x.sku === ord.sku);
+      if (inv) {
+        if (!inv.available_unit_ids) inv.available_unit_ids = [];
+        inv.available_unit_ids.push(...allocateDemoUnitIds(qty));
+      }
     }
+
     state.orders.splice(idx, 1);
     return `Заказ #${p.order_id} удалён`;
   }
@@ -754,7 +796,6 @@ function renderDashboard() {
   $('kpi-sold-count').textContent = `Продано: ${soldQty} шт`;
   $('kpi-profit').textContent = fmtRub(profit);
 
-  // Счётчики статуса "В сборке" в шапке вкладки и на дашборде
   const tabBadge = $('tab-pack-badge');
   tabBadge.textContent = packCount;
   tabBadge.classList.toggle('hidden', packCount === 0);
@@ -884,6 +925,29 @@ function openArchiveSkuModal(sku) {
 }
 
 // ================= УМНЫЙ ВЫБОР МОДЕЛИ В БЫСТРОМ ЗАКАЗЕ =================
+function syncOrderQtyWithStock(resetToOne = false) {
+  const item = state.inventory.find(x => x.sku === $('ord-sku').value);
+  const qtyInput = $('ord-qty');
+
+  if (!item) {
+    qtyInput.value = 1;
+    qtyInput.removeAttribute('max');
+    return;
+  }
+
+  const maxAvail = Math.max(1, Number(item.available) || 1);
+  qtyInput.max = maxAvail;
+
+  let cur = Math.round(Number(qtyInput.value) || 1);
+  if (resetToOne) {
+    cur = Math.min(1, maxAvail);
+  } else {
+    if (cur < 1) cur = 1;
+    if (cur > maxAvail) cur = maxAvail;
+  }
+  qtyInput.value = cur;
+}
+
 function renderOrderSelect() {
   const sel = $('ord-sku');
   const prev = sel.value;
@@ -919,18 +983,13 @@ function renderOrderSelect() {
     if (submitBtn && !isBusy) submitBtn.disabled = false;
   }
 
+  syncOrderQtyWithStock(sel.value !== prev);
   updateOrderMarginPreview();
 }
 
 function updateOrderMarginPreview() {
   const item = state.inventory.find(x => x.sku === $('ord-sku').value);
   const qtyInput = $('ord-qty');
-  if (item) {
-    qtyInput.max = Math.max(1, Number(item.available) || 1);
-  } else {
-    qtyInput.removeAttribute('max');
-  }
-
   const price = Number($('ord-price').value) || 0;
   const qty = Number(qtyInput.value) || 1;
   if (!item || !price) {
@@ -1532,9 +1591,15 @@ document.querySelectorAll('.nav-btn').forEach(btn =>
   $(id).addEventListener('input', renderInventory)
 );
 $('ord-sku-search').addEventListener('input', renderOrderSelect);
-['ord-sku', 'ord-price', 'ord-qty'].forEach(id =>
-  $(id).addEventListener('input', updateOrderMarginPreview)
-);
+$('ord-sku').addEventListener('change', () => {
+  syncOrderQtyWithStock(true);
+  updateOrderMarginPreview();
+});
+$('ord-qty').addEventListener('input', () => {
+  syncOrderQtyWithStock(false);
+  updateOrderMarginPreview();
+});
+$('ord-price').addEventListener('input', updateOrderMarginPreview);
 
 ['b-cny-rate', 'b-cargo-cost', 'b-cargo-cur', 'b-usd-rate', 'b-rf-delivery'].forEach(id =>
   $(id).addEventListener('input', updateBatchPreview)
@@ -1597,6 +1662,7 @@ $('order-form').addEventListener('submit', async e => {
     toast('Нет товаров в наличии');
     return;
   }
+  syncOrderQtyWithStock(false);
   const avitoCode = $('ord-avito-code').value.trim();
   if (avitoCode && !/^[\x20-\x7E]+$/.test(avitoCode)) {
     toast('Код для штрих-кода должен содержать только цифры и латиницу');
@@ -1737,12 +1803,12 @@ $('btn-settings').addEventListener('click', () => {
 $('btn-close-settings').addEventListener('click', () => $('settings-modal').classList.add('hidden'));
 $('btn-save-settings').addEventListener('click', () => {
   config = { url: $('set-api-url').value.trim(), key: $('set-api-key').value.trim() };
-  localStorage.setItem(CFG_KEY, JSON.stringify(config));
+  safeStorageSet(CFG_KEY, config);
   $('settings-modal').classList.add('hidden');
   loadData();
 });
 $('btn-reset-demo').addEventListener('click', () => {
-  localStorage.removeItem(DEMO_KEY);
+  safeStorageRemove(DEMO_KEY);
   loadData();
   toast('Демо-данные сброшены');
 });
