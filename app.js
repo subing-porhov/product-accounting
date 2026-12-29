@@ -31,7 +31,7 @@ function safeStorageRemove(key) {
 }
 
 let config = safeStorageGet(CFG_KEY, { url: '', key: '' });
-let state = { batches: [], rfBatches: [], inventory: [], orders: [], logs: [], unitSeq: 0 };
+let state = { batches: [], rfBatches: [], inventory: [], orders: [], finance: [], financeSplits: [], logs: [], unitSeq: 0 };
 let isBusy = false;
 let currentOrderFilter = 'active_all';
 let currentBarcodeOrderId = '';
@@ -64,10 +64,23 @@ const DEMO_INITIAL = {
       order_id: '003', date: '2026-12-16 14:20', sku: 'SKU-002',
       model: 'Zip-худи Adidas Vintage', color: 'Чёрный', size: 'L', qty: 1,
       sale_price: 3900, unit_cost: 2220, profit: 0, status: 'В сборке',
-      avito_url: 'https://www.avito.ru/', note: 'Авито Доставка (Яндекс)', updated_at: '2026-12-16 14:25',
+      avito_url: 'https://www.avito.ru/orders/70000000575621035?source=orders_list',
+      note: 'Авито Доставка (Яндекс)', updated_at: '2026-12-16 14:25',
       unit_id: '003', avito_code: '7000575621035'
     }
   ],
+  finance: [
+    {
+      entry_id: 'FIN-0001', date: '2026-12-14', type: 'Доход', category: 'Пополнение / Вложение',
+      ref_id: '', amount: 25000, comment: 'Стартовый капитал в оборот', created_at: '2026-12-14 10:00', source: ''
+    },
+    {
+      entry_id: 'FIN-0002', date: '2026-12-15', type: 'Расход', category: 'Закуп',
+      ref_id: 'B-001', amount: 11100, comment: 'Авто (Китай): Тестовая партия #1 · Zip-худи Adidas Vintage (5 шт)',
+      created_at: '2026-12-15 12:00', source: 'Оборот'
+    }
+  ],
+  financeSplits: [],
   logs: []
 };
 
@@ -93,6 +106,10 @@ function isSoldStatus(s) {
   return s === 'Продано' || s === 'Выкуплен';
 }
 
+function normIdFront(v) {
+  return String(v || '').trim().toUpperCase();
+}
+
 function normalizeAvitoUrl(val) {
   const raw = String(val || '').trim();
   if (!raw) return '';
@@ -115,12 +132,95 @@ function safeUrl(url) {
   return /^https?:\/\//i.test(normalized) ? normalized : '';
 }
 
+// ================= АНТИДУБЛЬ НОМЕРА И КОДА ЗАКАЗА АВИТО =================
+function extractAvitoOrderKey(rawVal) {
+  const s = String(rawVal || '').trim();
+  if (!s) return '';
+  const mOrder = s.match(/\/orders\/(\d{5,})/i);
+  if (mOrder) return 'NUM:' + mOrder[1];
+  const digits = s.replace(/[№#\s\-]/g, '');
+  if (/^\d{5,}$/.test(digits)) return 'NUM:' + digits;
+  const cleanUrl = s.toLowerCase().replace(/\/+$/, '');
+  if (cleanUrl === 'https://www.avito.ru' || cleanUrl === 'http://www.avito.ru' || cleanUrl === 'https://avito.ru') {
+    return '';
+  }
+  return 'URL:' + cleanUrl;
+}
+
+function getDuplicateAvitoOrderError(avitoUrl, avitoCode, ignoreOrderId = '') {
+  const targetNumKey = extractAvitoOrderKey(avitoUrl);
+  const targetCode = normIdFront(avitoCode);
+  const ignoreNorm = normIdFront(ignoreOrderId);
+  if (!targetNumKey && !targetCode) return '';
+
+  let dupNumOrder = '';
+  let dupCodeOrder = '';
+
+  (state.orders || []).forEach(o => {
+    const existingId = String(o.order_id || '').trim();
+    if (ignoreNorm && normIdFront(existingId) === ignoreNorm) return;
+
+    if (targetNumKey && !dupNumOrder) {
+      const existingNumKey = extractAvitoOrderKey(o.avito_url);
+      if (existingNumKey && existingNumKey === targetNumKey) {
+        dupNumOrder = existingId;
+      }
+    }
+
+    if (targetCode && !dupCodeOrder) {
+      const existingCode = normIdFront(o.avito_code);
+      if (existingCode && existingCode === targetCode) {
+        dupCodeOrder = existingId;
+      }
+    }
+  });
+
+  if (dupNumOrder && dupCodeOrder) {
+    return `Такой номер заказа и код заказа Авито уже существуют (заказ #${dupNumOrder})`;
+  }
+  if (dupNumOrder) {
+    return `Такой номер заказа Авито уже существует (заказ #${dupNumOrder})`;
+  }
+  if (dupCodeOrder) {
+    return `Такой код заказа Авито уже существует (заказ #${dupCodeOrder})`;
+  }
+  return '';
+}
+
+// ================= АВТООЧИСТКА НУЛЯ ПРИ ВВОДЕ В ПОЛЯ ПАРТИЙ =================
+function bindZeroClear(inp) {
+  if (!inp || inp.dataset.zeroClearBound === '1') return;
+  inp.dataset.zeroClearBound = '1';
+
+  inp.addEventListener('focus', () => {
+    if (inp.value === '0') {
+      inp.value = '';
+    } else if (inp.value) {
+      try { inp.select(); } catch (e) {}
+    }
+  });
+
+  inp.addEventListener('input', () => {
+    // Если браузер всё же вставил цифру рядом с нулём (например "03") — убираем ведущий ноль
+    if (/^0\d+/.test(inp.value)) {
+      inp.value = inp.value.replace(/^0+/, '') || '0';
+    }
+  });
+
+  inp.addEventListener('blur', () => {
+    if (inp.value === '') {
+      inp.value = '0';
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  });
+}
+
 function toast(msg) {
   const el = $('toast');
   el.textContent = msg;
   el.classList.remove('hidden');
   clearTimeout(window._toastTimer);
-  window._toastTimer = setTimeout(() => el.classList.add('hidden'), 3400);
+  window._toastTimer = setTimeout(() => el.classList.add('hidden'), 3600);
 }
 
 function switchTab(tabName) {
@@ -256,6 +356,103 @@ function nextDemoId(list, field, prefix, padLen) {
   return prefix + String(maxNum + 1).padStart(padLen, '0');
 }
 
+// ================= ПОИСК ПРОШЛЫХ ЦЕН И БЫСТРЫЙ ВЫБОР ПО SKU =================
+function findLastChinaPriceCny(model, color) {
+  const mLow = String(model || '').trim().toLowerCase();
+  const cLow = String(color || '').trim().toLowerCase();
+  let fallbackPrice = null;
+
+  for (const b of (state.batches || [])) {
+    for (const m of getChinaBatchModels(b)) {
+      const p = Number(m.price_cny) || 0;
+      if (p <= 0) continue;
+      if (String(m.model || '').trim().toLowerCase() === mLow) {
+        if (String(m.color || '').trim().toLowerCase() === cLow) return p;
+        if (fallbackPrice === null) fallbackPrice = p;
+      }
+    }
+  }
+  return fallbackPrice;
+}
+
+function findLastRfPriceRub(model, color, size) {
+  const mLow = String(model || '').trim().toLowerCase();
+  const cLow = String(color || '').trim().toLowerCase();
+  const sUp = String(size || '').trim().toUpperCase();
+  let fallbackPrice = null;
+
+  for (const b of (state.rfBatches || [])) {
+    for (const m of getRfBatchModels(b)) {
+      if (String(m.model || '').trim().toLowerCase() !== mLow) continue;
+      if (String(m.color || '').trim().toLowerCase() !== cLow) continue;
+      for (const it of (m.items || [])) {
+        const pr = Number(it.price) || 0;
+        if (pr <= 0) continue;
+        if (String(it.size || '').trim().toUpperCase() === sUp) return pr;
+        if (fallbackPrice === null) fallbackPrice = pr;
+      }
+    }
+  }
+
+  const inv = (state.inventory || []).find(
+    i => String(i.model || '').trim().toLowerCase() === mLow &&
+      String(i.color || '').trim().toLowerCase() === cLow &&
+      String(i.size || '').trim().toUpperCase() === sUp
+  );
+  if (inv && Number(inv.unit_cost) > 0) return Number(inv.unit_cost);
+  return fallbackPrice;
+}
+
+function buildSkuQuickPickerOptionsHtml() {
+  const activeInv = (state.inventory || []).filter(i => !isFlagTrue(i.archived));
+  if (!activeInv.length) {
+    return '<option value="">— Нет сохранённых SKU (заполните вручную) —</option>';
+  }
+
+  const modelGroupsMap = {};
+  activeInv.forEach(i => {
+    const key = `${String(i.model || '').trim().toLowerCase()}||${String(i.color || '').trim().toLowerCase()}`;
+    if (!modelGroupsMap[key]) {
+      modelGroupsMap[key] = {
+        model: String(i.model || '').trim(),
+        color: String(i.color || '').trim(),
+        skus: []
+      };
+    }
+    modelGroupsMap[key].skus.push(i);
+  });
+
+  const groups = Object.values(modelGroupsMap);
+  let html = '<option value="">— Выбрать существующую модель / SKU —</option>';
+
+  html += '<optgroup label="Модель + цвет (все размеры)">';
+  groups.forEach(g => {
+    const val = `MC::${g.model}||${g.color}`;
+    const szList = g.skus.map(s => s.size).join(', ');
+    html += `<option value="${esc(val)}">${esc(g.model)}${g.color ? ' · ' + esc(g.color) : ''} (${esc(szList)})</option>`;
+  });
+  html += '</optgroup>';
+
+  html += '<optgroup label="Конкретный SKU (модель · цвет · размер)">';
+  activeInv.forEach(i => {
+    html += `<option value="SKU::${esc(i.sku)}">${esc(i.sku)} · ${esc(i.model)}${i.color ? ' · ' + esc(i.color) : ''} · ${esc(i.size)} (ост: ${i.available})</option>`;
+  });
+  html += '</optgroup>';
+
+  return html;
+}
+
+function refreshAllSkuPickers() {
+  const html = buildSkuQuickPickerOptionsHtml();
+  document.querySelectorAll('.sku-quick-select').forEach(sel => {
+    const prev = sel.value;
+    sel.innerHTML = html;
+    if (prev && Array.from(sel.options).some(o => o.value === prev)) {
+      sel.value = prev;
+    }
+  });
+}
+
 // ================= API СЛОЙ (GOOGLE SHEETS ИЛИ ДЕМО) =================
 function isLiveMode() {
   return Boolean(config && config.url && String(config.url).trim());
@@ -281,6 +478,8 @@ async function loadData() {
       : structuredClone(DEMO_INITIAL);
     if (!Array.isArray(state.batches)) state.batches = [];
     if (!Array.isArray(state.rfBatches)) state.rfBatches = [];
+    if (!Array.isArray(state.finance)) state.finance = [];
+    if (!Array.isArray(state.financeSplits)) state.financeSplits = [];
     if (!Array.isArray(state.logs)) state.logs = [];
     safeStorageSet(DEMO_KEY, state);
     renderAll();
@@ -590,7 +789,7 @@ function runDemoAction(action, p) {
       const batchId = nextDemoId(state.batches, 'batch_id', 'B-', 3);
       state.batches.unshift({ batch_id: batchId, ...built.record });
       demoApplyBatchDiff(batchId, [], built.entries, false);
-      return `Партия ${batchId} добавлена (${built.totalQty} шт., ${built.totalCost} ₽)`;
+      return `Партия ${batchId} принята (${built.totalQty} шт., −${built.totalCost} ₽ с оборотки)`;
     } else {
       const idx = state.batches.findIndex(b => b.batch_id === p.batch_id);
       if (idx === -1) throw new Error('Партия не найдена');
@@ -617,7 +816,7 @@ function runDemoAction(action, p) {
       const batchId = nextDemoId(state.rfBatches, 'batch_id', 'RF-', 3);
       state.rfBatches.unshift({ batch_id: batchId, ...built.record });
       demoApplyBatchDiff(batchId, [], built.entries, false);
-      return `Партия РФ ${batchId} принята (${built.totalQty} шт., ${built.totalCost} ₽)`;
+      return `Партия РФ ${batchId} принята (${built.totalQty} шт., −${built.totalCost} ₽ с оборотки)`;
     } else {
       const idx = state.rfBatches.findIndex(b => b.batch_id === p.batch_id);
       if (idx === -1) throw new Error('Партия РФ не найдена');
@@ -650,6 +849,9 @@ function runDemoAction(action, p) {
   }
 
   if (action === 'createOrder') {
+    const dupErr = getDuplicateAvitoOrderError(p.avito_url, p.avito_code, '');
+    if (dupErr) throw new Error(dupErr);
+
     const item = state.inventory.find(x => x.sku === p.sku);
     if (!item || isFlagTrue(item.archived)) throw new Error('Выберите доступный товар из остатков');
     const qty = Math.max(1, Math.round(Number(p.qty) || 1));
@@ -713,11 +915,15 @@ function runDemoAction(action, p) {
   if (action === 'updateOrderCode') {
     const ord = state.orders.find(x => String(x.order_id) === String(p.order_id));
     if (!ord) throw new Error('Заказ не найден');
-    ord.avito_code = String(p.avito_code || '').trim();
+    const trimmed = String(p.avito_code || '').trim();
+    if (trimmed) {
+      const dupErr = getDuplicateAvitoOrderError('', trimmed, ord.order_id);
+      if (dupErr) throw new Error(dupErr);
+    }
+    ord.avito_code = trimmed;
     return ord.avito_code ? `Код Авито для #${ord.order_id} сохранён` : `Код Авито очищен`;
   }
 
-  // Безопасное удаление заказа в демо-режиме: без пустого catch
   if (action === 'deleteOrder') {
     const idx = state.orders.findIndex(x => String(x.order_id) === String(p.order_id));
     if (idx === -1) throw new Error('Заказ не найден');
@@ -748,6 +954,7 @@ function renderAll() {
   renderOrders();
   renderBatches();
   renderRfBatches();
+  refreshAllSkuPickers();
 }
 
 function statusBadgeClass(s) {
@@ -792,9 +999,10 @@ function renderDashboard() {
   $('kpi-onhand').textContent = `${avail + deliv} шт`;
   $('kpi-split').textContent = `Свободно: ${avail} · В резерве/пути: ${deliv}`;
   $('kpi-stock-value').textContent = fmtRub(stockVal);
-  $('kpi-revenue').textContent = fmtRub(revenue);
-  $('kpi-sold-count').textContent = `Продано: ${soldQty} шт`;
   $('kpi-profit').textContent = fmtRub(profit);
+  if ($('kpi-profit-sub')) {
+    $('kpi-profit-sub').textContent = `Продано: ${soldQty} шт · Выручка: ${fmtRub(revenue)}`;
+  }
 
   const tabBadge = $('tab-pack-badge');
   tabBadge.textContent = packCount;
@@ -1172,6 +1380,13 @@ async function promptEditAvitoCode(orderId) {
     toast('Для штрих-кода CODE128 используйте только цифры и латинские символы');
     return;
   }
+  if (trimmed) {
+    const dupErr = getDuplicateAvitoOrderError('', trimmed, orderId);
+    if (dupErr) {
+      toast(dupErr);
+      return;
+    }
+  }
   const ok = await sendAction('updateOrderCode', { order_id: orderId, avito_code: trimmed });
   if (ok && !$('barcode-modal').classList.contains('hidden')) {
     if (trimmed) openBarcodeModal(orderId);
@@ -1179,7 +1394,7 @@ async function promptEditAvitoCode(orderId) {
   }
 }
 
-// ================= ПАРТИИ КИТАЙ (МУЛЬТИ-МОДЕЛЬНЫЕ ФОРМЫ) =================
+// ================= ПАРТИИ КИТАЙ (МУЛЬТИ-МОДЕЛЬНЫЕ ФОРМЫ + ВЫБОР ПО SKU) =================
 function refreshModelBlockTitles(containerId) {
   const blocks = $(containerId).querySelectorAll('.model-block');
   blocks.forEach((blk, idx) => {
@@ -1201,8 +1416,52 @@ function appendChinaCustomSizeRow(wrapEl, onChangeFn, sizeName = '', qtyVal = 0)
     chip.remove();
     onChangeFn();
   });
+  const qtyInp = chip.querySelector('.cm-csz-qty');
+  bindZeroClear(qtyInp);
   chip.querySelectorAll('input').forEach(inp => inp.addEventListener('input', onChangeFn));
   wrapEl.appendChild(chip);
+  return chip;
+}
+
+function applySkuPickToChinaBlock(blk, pickVal, onChangeFn) {
+  if (!pickVal) return;
+  let model = '', color = '', targetSize = '';
+
+  if (pickVal.startsWith('SKU::')) {
+    const skuCode = pickVal.slice(5);
+    const inv = (state.inventory || []).find(i => i.sku === skuCode);
+    if (!inv) return;
+    model = inv.model || '';
+    color = inv.color || '';
+    targetSize = String(inv.size || '').trim().toUpperCase();
+  } else if (pickVal.startsWith('MC::')) {
+    const parts = pickVal.slice(4).split('||');
+    model = parts[0] || '';
+    color = parts[1] || '';
+  }
+
+  blk.querySelector('.cm-model').value = model;
+  blk.querySelector('.cm-color').value = color;
+
+  const lastCny = findLastChinaPriceCny(model, color);
+  const priceInp = blk.querySelector('.cm-price-cny');
+  if (lastCny && (!priceInp.value || Number(priceInp.value) === 0)) {
+    priceInp.value = lastCny;
+  }
+
+  if (targetSize) {
+    let targetQtyInp = blk.querySelector(`.cm-size-input[data-size="${targetSize}"]`);
+    if (!targetQtyInp) {
+      const customWrap = blk.querySelector('.custom-sizes-wrap');
+      const existingCustom = Array.from(customWrap.querySelectorAll('.custom-size-row'))
+        .find(r => r.querySelector('.cm-csz-name').value.trim().toUpperCase() === targetSize);
+      const chip = existingCustom || appendChinaCustomSizeRow(customWrap, onChangeFn, targetSize, 0);
+      targetQtyInp = chip.querySelector('.cm-csz-qty');
+    }
+    if (targetQtyInp) targetQtyInp.focus();
+  }
+
+  onChangeFn();
 }
 
 function addChinaModelBlock(containerId, onChangeFn, data = null) {
@@ -1226,6 +1485,10 @@ function addChinaModelBlock(containerId, onChangeFn, data = null) {
     <div class="model-block-head">
       <span class="model-block-title">Модель #1</span>
       <button type="button" class="btn btn-sm btn-outline btn-del-model">✕ Удалить модель</button>
+    </div>
+    <div class="sku-quick-pick">
+      <span class="sku-quick-pick-label">⚡ По SKU:</span>
+      <select class="sku-quick-select">${buildSkuQuickPickerOptionsHtml()}</select>
     </div>
     <div class="model-fields-3">
       <label>
@@ -1255,11 +1518,16 @@ function addChinaModelBlock(containerId, onChangeFn, data = null) {
     </div>
   `;
 
+  blk.querySelector('.sku-quick-select').addEventListener('change', e => {
+    applySkuPickToChinaBlock(blk, e.target.value, onChangeFn);
+  });
+
   const customWrap = blk.querySelector('.custom-sizes-wrap');
   customSizes.forEach(cs => appendChinaCustomSizeRow(customWrap, onChangeFn, cs.size, cs.qty));
 
   blk.querySelector('.btn-cm-add-sz').addEventListener('click', () => {
-    appendChinaCustomSizeRow(customWrap, onChangeFn, '', 1);
+    const chip = appendChinaCustomSizeRow(customWrap, onChangeFn, '', 0);
+    chip.querySelector('.cm-csz-name').focus();
     onChangeFn();
   });
 
@@ -1269,6 +1537,7 @@ function addChinaModelBlock(containerId, onChangeFn, data = null) {
     onChangeFn();
   });
 
+  blk.querySelectorAll('.cm-size-input').forEach(bindZeroClear);
   blk.querySelectorAll('input').forEach(inp => inp.addEventListener('input', onChangeFn));
   $(containerId).appendChild(blk);
   refreshModelBlockTitles(containerId);
@@ -1391,7 +1660,7 @@ function renderBatches() {
     : '<p class="muted">Партий пока нет.</p>';
 }
 
-// ================= ПАРТИИ РФ (МУЛЬТИ-МОДЕЛЬНЫЕ ФОРМЫ) =================
+// ================= ПАРТИИ РФ (МУЛЬТИ-МОДЕЛЬНЫЕ ФОРМЫ + ВЫБОР ПО SKU) =================
 function appendRfSizeRow(listEl, onChangeFn, sizeValue = '', qtyValue = 0, priceValue = '') {
   const row = document.createElement('div');
   row.className = 'rf-size-row';
@@ -1406,8 +1675,63 @@ function appendRfSizeRow(listEl, onChangeFn, sizeValue = '', qtyValue = 0, price
     row.remove();
     onChangeFn();
   });
+  bindZeroClear(row.querySelector('.rf-sz-qty'));
   row.querySelectorAll('input').forEach(inp => inp.addEventListener('input', onChangeFn));
   listEl.appendChild(row);
+  return row;
+}
+
+function applySkuPickToRfBlock(blk, pickVal, onChangeFn) {
+  if (!pickVal) return;
+  let model = '', color = '', targetSize = '';
+
+  if (pickVal.startsWith('SKU::')) {
+    const skuCode = pickVal.slice(5);
+    const inv = (state.inventory || []).find(i => i.sku === skuCode);
+    if (!inv) return;
+    model = inv.model || '';
+    color = inv.color || '';
+    targetSize = String(inv.size || '').trim().toUpperCase();
+  } else if (pickVal.startsWith('MC::')) {
+    const parts = pickVal.slice(4).split('||');
+    model = parts[0] || '';
+    color = parts[1] || '';
+  }
+
+  blk.querySelector('.rm-model').value = model;
+  blk.querySelector('.rm-color').value = color;
+
+  const listEl = blk.querySelector('.rf-sizes-list');
+
+  // Проставляем последние известные закупочные цены по размерам, если поля цен пустые
+  listEl.querySelectorAll('.rf-size-row').forEach(row => {
+    const sz = row.querySelector('.rf-sz-name').value.trim().toUpperCase();
+    const priceInp = row.querySelector('.rf-sz-price');
+    if (sz && !priceInp.value) {
+      const lastPrice = findLastRfPriceRub(model, color, sz);
+      if (lastPrice) priceInp.value = Math.round(lastPrice);
+    }
+  });
+
+  if (targetSize) {
+    let targetRow = Array.from(listEl.querySelectorAll('.rf-size-row'))
+      .find(r => r.querySelector('.rf-sz-name').value.trim().toUpperCase() === targetSize);
+
+    if (!targetRow) {
+      const lastPrice = findLastRfPriceRub(model, color, targetSize);
+      targetRow = appendRfSizeRow(listEl, onChangeFn, targetSize, 0, lastPrice ? Math.round(lastPrice) : '');
+    } else {
+      const priceInp = targetRow.querySelector('.rf-sz-price');
+      if (!priceInp.value) {
+        const lastPrice = findLastRfPriceRub(model, color, targetSize);
+        if (lastPrice) priceInp.value = Math.round(lastPrice);
+      }
+    }
+
+    targetRow.querySelector('.rf-sz-qty').focus();
+  }
+
+  onChangeFn();
 }
 
 function addRfModelBlock(containerId, onChangeFn, data = null) {
@@ -1417,6 +1741,10 @@ function addRfModelBlock(containerId, onChangeFn, data = null) {
     <div class="model-block-head">
       <span class="model-block-title">Модель #1</span>
       <button type="button" class="btn btn-sm btn-outline btn-del-model">✕ Удалить модель</button>
+    </div>
+    <div class="sku-quick-pick">
+      <span class="sku-quick-pick-label">⚡ По SKU:</span>
+      <select class="sku-quick-select">${buildSkuQuickPickerOptionsHtml()}</select>
     </div>
     <div class="model-fields-2">
       <label>
@@ -1444,6 +1772,10 @@ function addRfModelBlock(containerId, onChangeFn, data = null) {
     </div>
   `;
 
+  blk.querySelector('.sku-quick-select').addEventListener('change', e => {
+    applySkuPickToRfBlock(blk, e.target.value, onChangeFn);
+  });
+
   const listEl = blk.querySelector('.rf-sizes-list');
   if (data && Array.isArray(data.items) && data.items.length) {
     const bySize = {};
@@ -1462,7 +1794,8 @@ function addRfModelBlock(containerId, onChangeFn, data = null) {
   }
 
   blk.querySelector('.btn-rm-add-sz').addEventListener('click', () => {
-    appendRfSizeRow(listEl, onChangeFn, '', 0, '');
+    const row = appendRfSizeRow(listEl, onChangeFn, '', 0, '');
+    row.querySelector('.rf-sz-name').focus();
   });
 
   blk.querySelector('.btn-del-model').addEventListener('click', () => {
@@ -1587,6 +1920,8 @@ document.querySelectorAll('.nav-btn').forEach(btn =>
   btn.addEventListener('click', () => switchTab(btn.dataset.tab))
 );
 
+document.querySelectorAll('.zero-clear').forEach(bindZeroClear);
+
 ['inv-search', 'inv-filter-size', 'inv-filter-stock'].forEach(id =>
   $(id).addEventListener('input', renderInventory)
 );
@@ -1663,18 +1998,29 @@ $('order-form').addEventListener('submit', async e => {
     return;
   }
   syncOrderQtyWithStock(false);
+
   const avitoCode = $('ord-avito-code').value.trim();
+  const avitoUrl = normalizeAvitoUrl($('ord-url').value);
+
   if (avitoCode && !/^[\x20-\x7E]+$/.test(avitoCode)) {
     toast('Код для штрих-кода должен содержать только цифры и латиницу');
     return;
   }
+
+  // Проверка антидубля по номеру и коду Авито до отправки
+  const dupErr = getDuplicateAvitoOrderError(avitoUrl, avitoCode, '');
+  if (dupErr) {
+    toast(dupErr);
+    return;
+  }
+
   const ok = await sendAction('createOrder', {
     sku,
     qty: Number($('ord-qty').value) || 1,
     sale_price: Number($('ord-price').value) || 0,
     status: $('ord-status').value,
     avito_code: avitoCode,
-    avito_url: normalizeAvitoUrl($('ord-url').value),
+    avito_url: avitoUrl,
     note: $('ord-note').value.trim()
   });
   if (ok) {

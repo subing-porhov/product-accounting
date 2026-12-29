@@ -1,0 +1,201 @@
+/* ===== ВКЛАДКА ФИНАНСЫ: РАЗДЕЛЬНЫЕ КАРТОЧКИ СПЛИТА И ВЫПЛАТ ===== */
+.fin-pos { color: var(--green); }
+.fin-neg { color: var(--red); }
+.fin-transfer { color: var(--primary); }
+.fin-row-transfer td { background: #f8fbff; }
+
+.kpi-card-working {
+  border-color: #bfdbfe;
+  background: #eff6ff;
+}
+
+.fin-split-layout {
+  display: grid;
+  grid-template-columns: 1.45fr 1fr;
+  gap: 16px;
+  align-items: start;
+}
+
+.fin-split-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.fin-pct-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+}
+
+.fin-fix-row {
+  display: grid;
+  grid-template-columns: 1.15fr 1.35fr auto;
+  gap: 10px;
+  align-items: end;
+}
+
+.fin-buckets-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.fin-bucket {
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.fin-bucket-reinvest {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+}
+
+.fin-bucket-val {
+  font-size: 19px;
+  font-weight: 700;
+}
+
+/* Отдельная карточка «Выплата себе» */
+.fin-payout-card {
+  border-color: #bbf7d0;
+  background: linear-gradient(180deg, #f0fdf4 0%, #ffffff 34%);
+}
+
+.fin-payout-kpis {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.fin-payout-stat {
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.fin-payout-stat-main {
+  background: #dcfce7;
+  border-color: #86efac;
+}
+
+.fin-payout-stat strong {
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.fin-payout-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.fin-payout-inputs {
+  display: grid;
+  grid-template-columns: 1fr 1.3fr;
+  gap: 10px;
+}
+
+.fin-payout-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.fin-splits-history {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fin-split-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 13px;
+  flex-wrap: wrap;
+}
+
+.fin-filters {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.fin-filters select {
+  width: auto;
+  min-width: 140px;
+}
+
+/* Быстрый выбор по SKU / модели в формах партий */
+.sku-quick-pick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #ffffff;
+  border: 1px dashed #93c5fd;
+  border-radius: 8px;
+  padding: 7px 10px;
+}
+
+.sku-quick-pick-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--primary);
+  white-space: nowrap;
+}
+
+.sku-quick-pick select {
+  padding: 6px 8px;
+  font-size: 13px;
+}
+
+@media (max-width: 960px) {
+  .fin-split-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 768px) {
+  .fin-pct-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .fin-buckets-grid-3,
+  .fin-fix-row,
+  .fin-payout-kpis,
+  .fin-payout-inputs {
+    grid-template-columns: 1fr;
+  }
+  .fin-filters {
+    width: 100%;
+  }
+  .fin-filters select {
+    flex: 1 1 130px;
+  }
+  .sku-quick-pick {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}

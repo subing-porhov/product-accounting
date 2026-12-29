@@ -3,15 +3,16 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Учёт селлера — Авито & Китай / РФ</title>
+  <title>ZALT STORE — Учёт и Финансы</title>
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="finance.css">
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
       <span class="logo">📦</span>
       <div>
-        <h1>ResellStock</h1>
+        <h1>ZALT STORE</h1>
         <span id="connection-badge" class="badge badge-demo">Демо-режим</span>
       </div>
     </div>
@@ -27,6 +28,7 @@
     <button class="nav-btn" data-tab="orders">🚚 Заказы <span id="tab-pack-badge" class="nav-pill hidden">0</span></button>
     <button class="nav-btn" data-tab="batches">🇨🇳 Партии Китай</button>
     <button class="nav-btn" data-tab="rf-batches">🇷🇺 Партии РФ</button>
+    <button class="nav-btn" data-tab="finance">💰 Финансы</button>
   </nav>
 
   <main class="container">
@@ -43,15 +45,15 @@
           <strong id="kpi-stock-value" class="kpi-val">0 ₽</strong>
           <small class="muted">По себестоимости</small>
         </div>
-        <div class="kpi-card">
-          <span class="kpi-label">Получено на руки</span>
-          <strong id="kpi-revenue" class="kpi-val">0 ₽</strong>
-          <small id="kpi-sold-count" class="muted">Продано: 0 шт</small>
+        <div class="kpi-card kpi-card-working">
+          <span class="kpi-label">Баланс оборотки</span>
+          <strong id="kpi-working-capital" class="kpi-val">0 ₽</strong>
+          <small id="kpi-working-sub" class="muted">Выручка: 0 ₽ · Продано: 0 шт</small>
         </div>
         <div class="kpi-card accent">
           <span class="kpi-label">Чистая прибыль</span>
           <strong id="kpi-profit" class="kpi-val">0 ₽</strong>
-          <small class="muted">Только по проданным</small>
+          <small id="kpi-profit-sub" class="muted">Только по проданным</small>
         </div>
       </div>
 
@@ -198,7 +200,7 @@
 
           <label>
             Карго (за всю партию)
-            <input id="b-cargo-cost" type="number" step="0.1" min="0" value="0" required>
+            <input id="b-cargo-cost" class="zero-clear" type="number" step="0.1" min="0" value="0" required>
           </label>
           <label>
             Валюта карго
@@ -213,7 +215,7 @@
           </label>
           <label>
             Доставка по РФ (₽)
-            <input id="b-rf-delivery" type="number" min="0" value="0" required>
+            <input id="b-rf-delivery" class="zero-clear" type="number" min="0" value="0" required>
           </label>
           <label class="span-full">
             Примечание
@@ -222,7 +224,7 @@
 
           <div class="form-footer span-full">
             <span id="b-calc-preview" class="preview-pill">Итого: 0 шт · Партия: 0 ₽</span>
-            <button type="submit" class="btn btn-primary">Принять партию на склад</button>
+            <button type="submit" class="btn btn-primary">Принять партию (списать с оборотки)</button>
           </div>
         </form>
       </div>
@@ -248,7 +250,7 @@
           </label>
           <label>
             Доставка по РФ (₽)
-            <input id="rf-delivery" type="number" min="0" value="0">
+            <input id="rf-delivery" class="zero-clear" type="number" min="0" value="0">
           </label>
 
           <div class="span-full">
@@ -267,7 +269,7 @@
 
           <div class="form-footer span-full">
             <div id="rf-calc-preview" class="preview-pill">Итого: 0 шт · Сумма: 0 ₽</div>
-            <button type="submit" class="btn btn-primary">Принять партию РФ на склад</button>
+            <button type="submit" class="btn btn-primary">Принять партию РФ (списать с оборотки)</button>
           </div>
         </form>
       </div>
@@ -277,9 +279,231 @@
         <div id="rf-batches-list" class="stack-list"></div>
       </div>
     </section>
+
+    <!-- 6. ФИНАНСЫ -->
+    <section id="tab-finance" class="tab-panel">
+      <!-- 4 базовые цифры -->
+      <div class="kpi-grid">
+        <div class="kpi-card kpi-card-working">
+          <span class="kpi-label">Баланс оборотки</span>
+          <strong id="fin-kpi-working" class="kpi-val">0 ₽</strong>
+          <small id="fin-kpi-working-sub" class="muted">Влож./возвр. + себ. + реинв. − оборот</small>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Доходы (внешние)</span>
+          <strong id="fin-kpi-income" class="kpi-val fin-pos">0 ₽</strong>
+          <small id="fin-kpi-income-sub" class="muted">Продажи: 0 ₽ · Вложения: 0 ₽</small>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Расходы</span>
+          <strong id="fin-kpi-expense" class="kpi-val fin-neg">0 ₽</strong>
+          <small id="fin-kpi-expense-sub" class="muted">Оборот: 0 ₽ · Фонды: 0 ₽ · Опер.: 0 ₽</small>
+        </div>
+        <div class="kpi-card accent">
+          <span class="kpi-label">Чистая прибыль</span>
+          <strong id="fin-kpi-profit" class="kpi-val">0 ₽</strong>
+          <small id="fin-kpi-unfixed" class="muted">С продаж − Опер. · К сплиту: 0 ₽</small>
+        </div>
+      </div>
+
+      <!-- Две раздельные карточки: Сплит прибыли и Выплата себе -->
+      <div class="fin-split-layout">
+        <!-- Карточка 1: Сплит чистой прибыли -->
+        <div class="card">
+          <div class="card-head">
+            <h2>Сплит чистой прибыли</h2>
+            <span id="fin-pct-sum-badge" class="badge st-ok">Сумма: 100%</span>
+          </div>
+
+          <form id="fin-split-form" class="fin-split-form">
+            <div class="fin-pct-grid">
+              <label>
+                Реинвест (%)
+                <input id="fin-pct-reinvest" type="number" min="0" max="100" step="1" value="50" required>
+              </label>
+              <label>
+                Себе (%)
+                <input id="fin-pct-self" type="number" min="0" max="100" step="1" value="30" required>
+              </label>
+              <label>
+                Подушка (%)
+                <input id="fin-pct-reserve" type="number" min="0" max="100" step="1" value="15" required>
+              </label>
+              <label>
+                Прочее (%)
+                <input id="fin-pct-other" type="number" min="0" max="100" step="1" value="5" required>
+              </label>
+            </div>
+
+            <div class="fin-fix-row">
+              <label>
+                Чистая прибыль к фиксации (₽)
+                <input id="fin-fix-amount" type="number" min="1" step="1" placeholder="0" required>
+              </label>
+              <label>
+                Комментарий (опционально)
+                <input id="fin-fix-comment" type="text" placeholder="Итог за неделю / месяц">
+              </label>
+              <button id="btn-fin-fix" type="submit" class="btn btn-primary">Зафиксировать</button>
+            </div>
+            <div id="fin-split-preview" class="preview-pill">Распределение: —</div>
+          </form>
+
+          <!-- Остатки фондов (Реинвест уходит в оборотку) -->
+          <div class="fin-buckets-grid-3">
+            <div class="fin-bucket fin-bucket-reinvest">
+              <span class="kpi-label">Реинвест → в оборот</span>
+              <strong id="fin-bal-reinvest" class="fin-bucket-val">0 ₽</strong>
+              <small id="fin-bal-reinvest-sub" class="muted">Переведено в баланс оборотки</small>
+            </div>
+            <div class="fin-bucket">
+              <span class="kpi-label">Подушка (остаток)</span>
+              <strong id="fin-bal-reserve" class="fin-bucket-val">0 ₽</strong>
+              <small id="fin-bal-reserve-sub" class="muted">Начислено: 0 ₽ · Потрачено: 0 ₽</small>
+            </div>
+            <div class="fin-bucket">
+              <span class="kpi-label">Прочее (остаток)</span>
+              <strong id="fin-bal-other" class="fin-bucket-val">0 ₽</strong>
+              <small id="fin-bal-other-sub" class="muted">Начислено: 0 ₽ · Потрачено: 0 ₽</small>
+            </div>
+          </div>
+
+          <div id="fin-splits-history" class="fin-splits-history"></div>
+        </div>
+
+        <!-- Карточка 2: Отдельный блок «Выплата себе» -->
+        <div class="card fin-payout-card">
+          <div class="card-head">
+            <h2>Выплата себе</h2>
+            <span id="fin-self-badge" class="badge st-ok">К выплате: 0 ₽</span>
+          </div>
+
+          <div class="fin-payout-kpis">
+            <div class="fin-payout-stat">
+              <span class="kpi-label">Начислено</span>
+              <strong id="fin-self-accrued">0 ₽</strong>
+            </div>
+            <div class="fin-payout-stat">
+              <span class="kpi-label">Выплачено</span>
+              <strong id="fin-self-paid">0 ₽</strong>
+            </div>
+            <div class="fin-payout-stat fin-payout-stat-main">
+              <span class="kpi-label">К выплате</span>
+              <strong id="fin-self-unpaid">0 ₽</strong>
+            </div>
+          </div>
+
+          <form id="fin-payout-form" class="fin-payout-form">
+            <div class="fin-payout-inputs">
+              <label>
+                Сумма выплаты (₽)
+                <input id="fin-payout-amount" type="number" min="1" step="1" placeholder="Сумма" required>
+              </label>
+              <label>
+                Комментарий
+                <input id="fin-payout-comment" type="text" placeholder="Перевод на карту...">
+              </label>
+            </div>
+            <small id="fin-payout-hint" class="muted hidden"></small>
+            <div class="fin-payout-actions">
+              <button id="btn-fin-fill-unpaid" type="button" class="btn btn-sm btn-outline">Подставить остаток</button>
+              <button id="btn-fin-payout" type="submit" class="btn btn-primary">Отметить выплату</button>
+            </div>
+          </form>
+
+          <div id="fin-payouts-history" class="fin-splits-history"></div>
+        </div>
+      </div>
+
+      <!-- Форма добавления записи в журнал -->
+      <div class="card">
+        <h2>Добавить операцию</h2>
+        <form id="fin-entry-form" class="form-grid">
+          <label>
+            Дата
+            <input id="fin-date" type="date" required>
+          </label>
+          <label>
+            Тип
+            <select id="fin-type">
+              <option value="Расход">Расход</option>
+              <option value="Доход">Доход</option>
+            </select>
+          </label>
+          <label>
+            Категория
+            <select id="fin-category"></select>
+          </label>
+          <label>
+            Сумма (₽)
+            <input id="fin-amount" type="number" min="1" step="1" placeholder="1500" required>
+          </label>
+          <label id="fin-source-wrap">
+            Откуда списать
+            <select id="fin-source"></select>
+          </label>
+          <label>
+            ID партии / заказа (опц.)
+            <input id="fin-ref" type="text" placeholder="B-001, RF-001, 00A">
+          </label>
+          <label id="fin-comment-wrap">
+            Комментарий
+            <input id="fin-comment" type="text" placeholder="Пакеты, бирки, пополнение оборотки...">
+          </label>
+          <div style="display:flex; align-items:end;">
+            <button type="submit" class="btn btn-primary" style="width:100%;">Добавить</button>
+          </div>
+          <small id="fin-source-hint" class="muted span-full hidden"></small>
+        </form>
+      </div>
+
+      <!-- Журнал операций -->
+      <div class="card">
+        <div class="card-head">
+          <h2>Журнал доходов и расходов</h2>
+          <div class="fin-filters">
+            <button type="button" id="btn-fin-sync-batches" class="btn btn-sm btn-outline hidden">↻ Подтянуть партии</button>
+            <button type="button" id="btn-fin-sync-sales" class="btn btn-sm btn-outline hidden">↻ Подтянуть продажи</button>
+            <select id="fin-filter-type">
+              <option value="">Все типы</option>
+              <option value="Доход">Доходы</option>
+              <option value="Расход">Расходы</option>
+              <option value="Перевод">Переводы (Реинвест)</option>
+            </select>
+            <select id="fin-filter-cat">
+              <option value="">Все категории</option>
+            </select>
+            <select id="fin-filter-source">
+              <option value="">Все источники</option>
+              <option value="Оборот">Из Оборотки</option>
+              <option value="Подушка">Из Подушки</option>
+              <option value="Прочее">Из Прочего</option>
+              <option value="Прибыль">Из прибыли (опер.)</option>
+            </select>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Дата</th>
+                <th>Тип</th>
+                <th>Категория</th>
+                <th>Источник</th>
+                <th>ID партии/заказа</th>
+                <th>Сумма</th>
+                <th>Комментарий</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="fin-table-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
   </main>
 
-  <!-- МОДАЛКА ШТРИХ-КОДА ПВЗ (КОНТРАСТНЫЙ БЕЛЫЙ ФОН) -->
+  <!-- МОДАЛКА ШТРИХ-КОДА ПВЗ -->
   <div id="barcode-modal" class="modal modal-barcode-bg hidden">
     <div class="barcode-sheet">
       <div class="row-between" style="width:100%;">
@@ -345,7 +569,7 @@
 
         <label>
           Карго (за всю партию)
-          <input id="ec-cargo-cost" type="number" step="0.1" min="0" required>
+          <input id="ec-cargo-cost" class="zero-clear" type="number" step="0.1" min="0" required>
         </label>
         <label>
           Валюта карго
@@ -360,7 +584,7 @@
         </label>
         <label>
           Доставка по РФ (₽)
-          <input id="ec-rf-delivery" type="number" min="0" required>
+          <input id="ec-rf-delivery" class="zero-clear" type="number" min="0" required>
         </label>
         <label class="span-full">
           Примечание
@@ -399,7 +623,7 @@
         </label>
         <label>
           Доставка по РФ (₽)
-          <input id="erf-delivery" type="number" min="0" value="0">
+          <input id="erf-delivery" class="zero-clear" type="number" min="0" value="0">
         </label>
 
         <div class="span-full">
@@ -456,5 +680,6 @@
 
   <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js"></script>
   <script src="app.js"></script>
+  <script src="finance.js"></script>
 </body>
 </html>
