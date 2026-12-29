@@ -1,4 +1,4 @@
-// ================= МОДУЛЬ «ФИНАНСЫ» (БЕЗ ДВОЙНОГО УЧЁТА РЕИНВЕСТА + ЧИСТЫЕ 4 KPI) =================
+// ================= МОДУЛЬ «ФИНАНСЫ» (ЧЕРЕЗ ZALTHOOKS, БЕЗ ДВОЙНОГО УЧЁТА РЕИНВЕСТА) =================
 const FIN_PCT_KEY = 'zalt_fin_pct_v1';
 const FIN_ACTIONS = [
   'addFinanceEntry',
@@ -13,7 +13,6 @@ const FIN_ACTIONS = [
 const FIN_SOURCES = ['Оборот', 'Подушка', 'Прочее', 'Прибыль'];
 const FIN_WORKING_DEFAULT_CATS = ['Закуп', 'Карго', 'Упаковка'];
 
-// Реинвест убран из ручных доходов (он создаётся только через сплит как внутренний перевод)
 const FIN_CATEGORIES = {
   'Доход': [
     'Продажа',
@@ -39,6 +38,20 @@ let finPct = safeStorageGet(FIN_PCT_KEY, {
   other: 5
 });
 
+let lastSourceSelectSig = '';
+let lastFilterCatSig = '';
+let finTabNeedsRender = true;
+
+function isFinanceTabActive() {
+  if (typeof getActiveTab === 'function') return getActiveTab() === 'finance';
+  const panel = $('tab-finance');
+  return Boolean(panel && panel.classList.contains('active'));
+}
+
+function isSummaryObj(val) {
+  return Boolean(val && typeof val === 'object' && typeof val.workingCapital === 'number');
+}
+
 function ensureFinanceState() {
   if (!Array.isArray(state.finance)) state.finance = [];
   if (!Array.isArray(state.financeSplits)) state.financeSplits = [];
@@ -55,22 +68,18 @@ function isInternalReinvestEntry(item) {
   return type === 'Перевод' || cat === 'Реинвест';
 }
 
-// Приводит любой расход к одному из 4 чётких источников: Оборот | Подушка | Прочее | Прибыль
 function normalizeFinSource(type, rawSource, category) {
   if (type !== 'Расход') return '';
   const s = String(rawSource || '').trim();
   if (s === 'Прибыль') return 'Прибыль';
   if (s === 'Оборот' || s === 'Реинвест') return 'Оборот';
   if (s === 'Подушка' || s === 'Прочее') return s;
-  // Для старых записей без колонки source: Закуп/Карго/Упаковка -> Оборот, остальное -> Прибыль
   return FIN_WORKING_DEFAULT_CATS.includes(String(category || '').trim()) ? 'Оборот' : 'Прибыль';
 }
 
-// ================= РАСЧЁТ 4 KPI, БАЛАНСА ОБОРОТКИ И ФОНДОВ =================
 function getFinanceSummary() {
   ensureFinanceState();
 
-  // 1. Внешние доходы (строго БЕЗ внутреннего реинвеста) и разбивка расходов по источникам
   let incomeSales = 0;
   let capitalTopups = 0;
   let supplierRefunds = 0;
@@ -83,23 +92,20 @@ function getFinanceSummary() {
 
   state.finance.forEach(item => {
     const amt = Math.round(Number(item.amount) || 0);
-    if (amt <= 0) return;
-
-    // Внутренний перевод (Реинвест из сплита) не участвует во внешних доходах и расходах
-    if (isInternalReinvestEntry(item)) return;
+    if (amt <= 0 || isInternalReinvestEntry(item)) return;
 
     const cat = String(item.category || '').trim();
     if (item.type === 'Доход') {
       if (cat === 'Продажа') incomeSales += amt;
       else if (cat === 'Пополнение / Вложение') capitalTopups += amt;
       else if (cat === 'Возврат от поставщика') supplierRefunds += amt;
-      else extraProfitIncome += amt; // Кэшбэк / Бонус, Прочий доход
+      else extraProfitIncome += amt;
     } else if (item.type === 'Расход') {
       const src = normalizeFinSource(item.type, item.source, cat);
       if (src === 'Оборот') spentWorking += amt;
       else if (src === 'Подушка') spentReserve += amt;
       else if (src === 'Прочее') spentOther += amt;
-      else opExpenses += amt; // src === 'Прибыль'
+      else opExpenses += amt;
     }
   });
 
@@ -107,7 +113,6 @@ function getFinanceSummary() {
   const spentFunds = Math.round(spentReserve + spentOther);
   const expense = Math.round(spentWorking + spentFunds + opExpenses);
 
-  // 2. Проданные заказы: возврат себестоимости в оборот + прибыль с продаж
   let ordersNetProfit = 0;
   let soldCogsReturn = 0;
   let ordersRevenue = 0;
@@ -123,7 +128,6 @@ function getFinanceSummary() {
     }
   });
 
-  // 3. Сплиты и выплаты себе (источник истины по фондам и реинвесту)
   let fixedTotal = 0;
   let accruedReinvest = 0;
   let accruedSelf = 0;
@@ -143,21 +147,15 @@ function getFinanceSummary() {
     }
   });
 
-  // 4. Итоговые 4 баланса
-  // Баланс оборотки = вложения + возвраты от поставщиков + возврат себестоимости продаж + реинвест из сплита - траты из оборотки
   const workingCapital = Math.round(
     capitalTopups + supplierRefunds + soldCogsReturn + accruedReinvest - spentWorking
   );
-
-  // Чистая прибыль = прибыль с проданных заказов + доп. доход (кэшбэк/прочее) - операционные расходы из прибыли
   const netProfit = Math.round(ordersNetProfit + extraProfitIncome - opExpenses);
   const unfixedProfit = Math.round(netProfit - fixedTotal);
-
   const balReserve = Math.round(accruedReserve - spentReserve);
   const balOther = Math.round(accruedOther - spentOther);
   const unpaidSelf = Math.round(accruedSelf - selfPaid);
 
-  // Проверка несинхронизированных старых продаж и партий
   const loggedSaleRefs = {};
   const loggedBatchRefs = {};
   state.finance.forEach(f => {
@@ -218,24 +216,34 @@ function getFinanceSummary() {
   };
 }
 
-// ================= ДЕМО-ЛОГИКА: АВТОПРОДАЖИ, АВТОПАРТИИ И ФИНАНСЫ =================
+function buildDemoSaleComment(ord) {
+  const qty = Math.max(1, Number(ord.qty) || 1);
+  const colorPart = ord.color ? ` (${ord.color})` : '';
+  return `Авто: ${ord.model}${colorPart}, ${ord.size} × ${qty} · чист. приб. ${Math.round(Number(ord.profit) || 0)} ₽`;
+}
+
 function demoUpsertAutoSale(ord) {
   ensureFinanceState();
   const qty = Math.max(1, Number(ord.qty) || 1);
   const revenue = Math.round((Number(ord.sale_price) || 0) * qty);
-  if (revenue <= 0) return;
-
   const targetRef = normFinRef(ord.order_id);
+
+  if (revenue <= 0) {
+    demoRemoveAutoFinance(ord.order_id, 'Продажа');
+    return;
+  }
+
   const dateStr = new Date().toISOString().slice(0, 10);
-  const colorPart = ord.color ? ` (${ord.color})` : '';
-  const comment = `Авто: ${ord.model}${colorPart}, ${ord.size} × ${qty} · чист. приб. ${Math.round(Number(ord.profit) || 0)} ₽`;
+  const comment = buildDemoSaleComment(ord);
 
   const existing = state.finance.find(
     f => f.type === 'Доход' && f.category === 'Продажа' && normFinRef(f.ref_id) === targetRef
   );
   if (existing) {
+    existing.date = dateStr;
     existing.amount = revenue;
     existing.comment = comment;
+    if (window._isOptimisticPass) existing._pending = true;
     return;
   }
 
@@ -248,16 +256,23 @@ function demoUpsertAutoSale(ord) {
     amount: revenue,
     comment,
     created_at: new Date().toISOString().slice(0, 16).replace('T', ' '),
-    source: ''
+    source: '',
+    _pending: Boolean(window._isOptimisticPass)
   });
 }
 
 function demoUpsertAutoBatchExpense(batch, origin) {
   ensureFinanceState();
   const amount = Math.round(Number(batch.total_cost_rub) || 0);
-  if (amount <= 0) return;
-
   const targetRef = normFinRef(batch.batch_id);
+
+  if (amount <= 0) {
+    state.finance = state.finance.filter(
+      f => !(f.type === 'Расход' && f.category === 'Закуп' && normFinRef(f.ref_id) === targetRef)
+    );
+    return;
+  }
+
   const dateStr = String(batch.date || new Date().toISOString().slice(0, 10)).slice(0, 10);
   const comment = `Авто (${origin}): ${batch.name || batch.batch_id} · ${batch.model || ''} (${batch.qty || 0} шт)`;
 
@@ -269,6 +284,7 @@ function demoUpsertAutoBatchExpense(batch, origin) {
     existing.amount = amount;
     existing.comment = comment;
     if (!existing.source) existing.source = 'Оборот';
+    if (window._isOptimisticPass) existing._pending = true;
     return;
   }
 
@@ -281,19 +297,46 @@ function demoUpsertAutoBatchExpense(batch, origin) {
     amount,
     comment,
     created_at: new Date().toISOString().slice(0, 16).replace('T', ' '),
-    source: 'Оборот'
+    source: 'Оборот',
+    _pending: Boolean(window._isOptimisticPass)
   });
 }
 
 function demoRemoveAutoFinance(refId, category) {
   ensureFinanceState();
   const target = normFinRef(refId);
+  if (!target) return;
   state.finance = state.finance.filter(
     f => !((f.type === 'Доход' || f.type === 'Перевод') && f.category === category && normFinRef(f.ref_id) === target)
   );
 }
 
-function runFinanceDemoAction(action, p) {
+function demoRefreshSoldFinanceComments(onlyOrderIds = null) {
+  ensureFinanceState();
+  const filterSet = Array.isArray(onlyOrderIds) && onlyOrderIds.length > 0
+    ? new Set(onlyOrderIds.map(normFinRef))
+    : null;
+
+  const soldById = {};
+  (state.orders || []).forEach(o => {
+    const idNorm = normFinRef(o.order_id);
+    if (isSoldStatus(o.status) && (!filterSet || filterSet.has(idNorm))) {
+      soldById[idNorm] = o;
+    }
+  });
+
+  state.finance.forEach(f => {
+    if (f.type === 'Доход' && f.category === 'Продажа' && f.ref_id) {
+      const ord = soldById[normFinRef(f.ref_id)];
+      if (ord) {
+        f.comment = buildDemoSaleComment(ord);
+        if (window._isOptimisticPass) f._pending = true;
+      }
+    }
+  });
+}
+
+function runFinanceDemoAction(action, p, metaOut = {}) {
   ensureFinanceState();
 
   if (action === 'syncSoldOrdersToFinance') {
@@ -309,6 +352,7 @@ function runFinanceDemoAction(action, p) {
         added += 1;
       }
     });
+    demoRefreshSoldFinanceComments();
     return added > 0 ? `Подтянуто прошлых продаж: ${added}` : 'Все продажи уже есть в отчёте';
   }
 
@@ -351,8 +395,10 @@ function runFinanceDemoAction(action, p) {
       amount,
       comment: String(p.comment || '').trim(),
       created_at: new Date().toISOString().slice(0, 16).replace('T', ' '),
-      source
+      source,
+      _pending: Boolean(window._isOptimisticPass)
     });
+    metaOut.entryId = id;
     return source
       ? `${type} ${amount} ₽ (${category}, источник: ${source}) добавлен`
       : `${type} ${amount} ₽ (${category}) добавлен`;
@@ -366,7 +412,7 @@ function runFinanceDemoAction(action, p) {
       throw new Error(`Перевод реинвеста ${row.ref_id} удаляется только через карточку «Сплит чистой прибыли»`);
     }
     state.finance.splice(idx, 1);
-    return `Запись ${p.entry_id} удалена`;
+    return `Запись ${row.entry_id} удалена`;
   }
 
   if (action === 'fixProfitSplit') {
@@ -377,6 +423,9 @@ function runFinanceDemoAction(action, p) {
     const pS = Number(p.pct_self) || 0;
     const pP = Number(p.pct_reserve) || 0;
     const pO = Number(p.pct_other) || 0;
+    if (pR < 0 || pS < 0 || pP < 0 || pO < 0) {
+      throw new Error('Проценты не могут быть отрицательными');
+    }
     const sum = Math.round((pR + pS + pP + pO) * 100) / 100;
     if (sum !== 100) throw new Error(`Сумма процентов должна быть 100% (сейчас ${sum}%)`);
 
@@ -410,10 +459,10 @@ function runFinanceDemoAction(action, p) {
       reserve_rub: reserveRub,
       other_rub: otherRub,
       comment,
-      created_at: ts
+      created_at: ts,
+      _pending: Boolean(window._isOptimisticPass)
     });
 
-    // Внутренний перевод в оборот (НЕ раздувает внешний KPI «Доходы»)
     if (reinvestRub > 0) {
       state.finance.unshift({
         entry_id: nextDemoId(state.finance, 'entry_id', 'FIN-', 4),
@@ -424,10 +473,12 @@ function runFinanceDemoAction(action, p) {
         amount: reinvestRub,
         comment: `Внутренний перевод → в оборот из ${id}${comment ? ' · ' + comment : ''}`,
         created_at: ts,
-        source: ''
+        source: '',
+        _pending: Boolean(window._isOptimisticPass)
       });
     }
 
+    metaOut.splitId = id;
     return reinvestRub > 0
       ? `Прибыль ${amount} ₽ зафиксирована (${id}), реинвест ${reinvestRub} ₽ переведён в оборот`
       : `Прибыль ${amount} ₽ зафиксирована (${id})`;
@@ -458,8 +509,10 @@ function runFinanceDemoAction(action, p) {
       reserve_rub: 0,
       other_rub: 0,
       comment: String(p.comment || '').trim(),
-      created_at: new Date().toISOString().slice(0, 16).replace('T', ' ')
+      created_at: new Date().toISOString().slice(0, 16).replace('T', ' '),
+      _pending: Boolean(window._isOptimisticPass)
     });
+    metaOut.splitId = id;
     return `Выплата себе ${amount} ₽ отмечена (${id})`;
   }
 
@@ -471,12 +524,11 @@ function runFinanceDemoAction(action, p) {
       demoRemoveAutoFinance(removed.split_id, 'Реинвест');
     }
     state.financeSplits.splice(idx, 1);
-    return `Запись ${p.split_id} удалена`;
+    return `Запись ${removed.split_id} удалена`;
   }
 }
 
-// ================= КАТЕГОРИИ И ИСТОЧНИК СПИСАНИЯ =================
-function populateEntryCategories() {
+function populateEntryCategories(skipHint = false) {
   const type = $('fin-type').value;
   const sel = $('fin-category');
   const prev = sel.value;
@@ -485,30 +537,40 @@ function populateEntryCategories() {
   sel.innerHTML = cats.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
   if (cats.includes(prev)) sel.value = prev;
 
-  toggleSourceVisibility();
-  autoSuggestSourceByCategory();
+  toggleSourceVisibility(true);
+  autoSuggestSourceByCategory(skipHint);
 }
 
-function autoSuggestSourceByCategory() {
+function autoSuggestSourceByCategory(skipHint = false) {
   if ($('fin-type').value !== 'Расход') return;
   const cat = $('fin-category').value;
   const srcSel = $('fin-source');
   if (!srcSel) return;
-  // Закуп / Карго / Упаковка -> по умолчанию из Оборот; остальные расходы -> Из прибыли (операционные)
-  srcSel.value = FIN_WORKING_DEFAULT_CATS.includes(cat) ? 'Оборот' : 'Прибыль';
-  updateSourceHint();
+  const suggested = FIN_WORKING_DEFAULT_CATS.includes(cat) ? 'Оборот' : 'Прибыль';
+  if (Array.from(srcSel.options).some(o => o.value === suggested)) {
+    srcSel.value = suggested;
+  }
+  if (!skipHint) updateSourceHint();
 }
 
-function toggleSourceVisibility() {
+function toggleSourceVisibility(skipHint = false) {
   const isExpense = $('fin-type').value === 'Расход';
   $('fin-source-wrap').classList.toggle('hidden', !isExpense);
   $('fin-comment-wrap').classList.toggle('span-2', !isExpense);
-  updateSourceHint();
+  if (!skipHint) updateSourceHint();
 }
 
-function populateSourceSelect(summary) {
+function populateSourceSelect(summary, force = false) {
   const sel = $('fin-source');
-  if (!sel) return;
+  if (!sel) return false;
+  if (document.activeElement === sel) return false;
+
+  const sig = `${summary.workingCapital}|${summary.balReserve}|${summary.balOther}|${Math.max(0, summary.unfixedProfit)}`;
+  if (!force && sig === lastSourceSelectSig && sel.options.length === FIN_SOURCES.length) {
+    return false;
+  }
+  lastSourceSelectSig = sig;
+
   const prev = sel.value;
   sel.innerHTML = `
     <option value="Оборот">Оборот / Реинвест (${fmtRub(summary.workingCapital)})</option>
@@ -516,16 +578,16 @@ function populateSourceSelect(summary) {
     <option value="Прочее">Прочее (${fmtRub(summary.balOther)})</option>
     <option value="Прибыль">Из прибыли (операционные · к сплиту: ${fmtRub(Math.max(0, summary.unfixedProfit))})</option>
   `;
-  if (FIN_SOURCES.includes(prev)) {
-    sel.value = prev;
-  } else {
+  if (FIN_SOURCES.includes(prev)) sel.value = prev;
+  else {
     const cat = $('fin-category') ? $('fin-category').value : '';
     sel.value = FIN_WORKING_DEFAULT_CATS.includes(cat) ? 'Оборот' : 'Прибыль';
   }
-  updateSourceHint();
+  updateSourceHint(summary);
+  return true;
 }
 
-function updateSourceHint() {
+function updateSourceHint(precomputedSummary) {
   const hint = $('fin-source-hint');
   if (!hint) return;
   const isExpense = $('fin-type').value === 'Расход';
@@ -538,7 +600,7 @@ function updateSourceHint() {
     return;
   }
 
-  const s = getFinanceSummary();
+  const s = isSummaryObj(precomputedSummary) ? precomputedSummary : getFinanceSummary();
   hint.classList.remove('hidden');
 
   if (src === 'Прибыль') {
@@ -550,16 +612,8 @@ function updateSourceHint() {
     return;
   }
 
-  const balMap = {
-    'Оборот': s.workingCapital,
-    'Подушка': s.balReserve,
-    'Прочее': s.balOther
-  };
-  const labelMap = {
-    'Оборот': 'Баланс оборотки',
-    'Подушка': 'Подушка',
-    'Прочее': 'Прочее'
-  };
+  const balMap = { 'Оборот': s.workingCapital, 'Подушка': s.balReserve, 'Прочее': s.balOther };
+  const labelMap = { 'Оборот': 'Баланс оборотки', 'Подушка': 'Подушка', 'Прочее': 'Прочее' };
   const currentBal = balMap[src] ?? 0;
   const after = currentBal - amt;
 
@@ -569,28 +623,33 @@ function updateSourceHint() {
     : `«${labelMap[src]}»: сейчас ${fmtRub(currentBal)} (списание из фонда, не уменьшает чистую прибыль).`;
 }
 
-function populateFilterCategories() {
+function populateFilterCategories(force = false) {
   const fType = $('fin-filter-type').value;
   const sel = $('fin-filter-cat');
+  if (document.activeElement === sel) return;
   const prev = sel.value;
 
   const extraCats = [];
+  const known = [...FIN_CATEGORIES['Доход'], ...FIN_CATEGORIES['Расход']];
   ensureFinanceState();
   state.finance.forEach(item => {
     const c = String(item.category || '').trim();
-    if (!c || c === 'Реинвест') return;
-    if (fType === 'Перевод') return;
+    if (!c || c === 'Реинвест' || fType === 'Перевод') return;
     if (fType && item.type !== fType) return;
-    const known = [...FIN_CATEGORIES['Доход'], ...FIN_CATEGORIES['Расход']];
     if (!known.includes(c) && !extraCats.includes(c)) extraCats.push(c);
   });
+
+  const sig = `${fType}||${extraCats.join('\u0001')}`;
+  if (!force && sig === lastFilterCatSig && sel.options.length > 1) {
+    return;
+  }
+  lastFilterCatSig = sig;
 
   let html = '<option value="">Все категории</option>';
   if (fType === 'Перевод') {
     html += '<option value="Реинвест">Реинвест (в оборот)</option>';
   } else if (fType === 'Доход' || fType === 'Расход') {
-    const list = [...FIN_CATEGORIES[fType], ...extraCats];
-    html += list.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+    html += [...FIN_CATEGORIES[fType], ...extraCats].map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
   } else {
     html += `<optgroup label="Доходы">${FIN_CATEGORIES['Доход'].map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('')}</optgroup>`;
     html += `<optgroup label="Расходы">${FIN_CATEGORIES['Расход'].map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('')}</optgroup>`;
@@ -605,7 +664,6 @@ function populateFilterCategories() {
   sel.value = options.includes(prev) ? prev : '';
 }
 
-// ================= ВАЛИДАЦИЯ СПЛИТА И ВЫПЛАТЫ СЕБЕ =================
 function readSplitPercents() {
   return {
     reinvest: Math.max(0, Number($('fin-pct-reinvest').value) || 0),
@@ -615,7 +673,7 @@ function readSplitPercents() {
   };
 }
 
-function updateSplitPreview() {
+function updateSplitPreview(precomputedSummary) {
   const pct = readSplitPercents();
   const sum = Math.round((pct.reinvest + pct.self + pct.reserve + pct.other) * 100) / 100;
   const isValidSum = sum === 100;
@@ -624,14 +682,12 @@ function updateSplitPreview() {
   badge.textContent = `Сумма: ${sum}%`;
   badge.className = `badge ${isValidSum ? 'st-ok' : 'st-out'}`;
 
-  const summary = getFinanceSummary();
+  const summary = isSummaryObj(precomputedSummary) ? precomputedSummary : getFinanceSummary();
   const maxAvail = Math.max(0, summary.unfixedProfit);
   const amount = Math.round(Number($('fin-fix-amount').value) || 0);
   const fixBtn = $('btn-fin-fix');
 
-  if (fixBtn) {
-    fixBtn.disabled = isBusy || !isValidSum || maxAvail <= 0 || amount <= 0 || amount > maxAvail;
-  }
+  if (fixBtn) fixBtn.disabled = !isValidSum || maxAvail <= 0 || amount <= 0 || amount > maxAvail;
 
   if (!isValidSum) {
     $('fin-split-preview').textContent = `Сумма процентов должна быть 100% (сейчас ${sum}%)`;
@@ -659,21 +715,20 @@ function updateSplitPreview() {
     `Реинвест (→ оборот): ${fmtRub(rRub)} · Себе: ${fmtRub(sRub)} · Подушка: ${fmtRub(pRub)} · Прочее: ${fmtRub(oRub)}`;
 }
 
-function updatePayoutButtonState() {
+function updatePayoutButtonState(precomputedSummary) {
   const payBtn = $('btn-fin-payout');
   const payInp = $('fin-payout-amount');
   const hint = $('fin-payout-hint');
   if (!payBtn || !payInp) return;
 
-  const s = getFinanceSummary();
+  const s = isSummaryObj(precomputedSummary) ? precomputedSummary : getFinanceSummary();
   const maxUnpaid = Math.max(0, s.unpaidSelf);
   const amount = Math.round(Number(payInp.value) || 0);
 
   if (maxUnpaid > 0) payInp.max = maxUnpaid;
   else payInp.removeAttribute('max');
 
-  const invalid = isBusy || maxUnpaid <= 0 || amount <= 0 || amount > maxUnpaid;
-  payBtn.disabled = invalid;
+  payBtn.disabled = maxUnpaid <= 0 || amount <= 0 || amount > maxUnpaid;
 
   if (hint) {
     if (maxUnpaid <= 0) {
@@ -691,7 +746,6 @@ function updatePayoutButtonState() {
   }
 }
 
-// ================= ОТРИСОВКА ДАШБОРДА И ВКЛАДКИ ФИНАНСЫ =================
 function setSignedValue(elId, val) {
   const el = $(elId);
   if (!el) return;
@@ -699,18 +753,37 @@ function setSignedValue(elId, val) {
   el.classList.toggle('fin-neg', val < 0);
 }
 
-function renderFinance() {
+function renderFinance(opts = {}) {
   const s = getFinanceSummary();
 
-  // Обновляем карточку «Баланс оборотки» на главном Дашборде
+  // Синхронизируем KPI оборотки и чистой прибыли на Дашборде с единым расчётом финансов
   if ($('kpi-working-capital')) {
     setSignedValue('kpi-working-capital', s.workingCapital);
     $('kpi-working-sub').textContent = `Реинвест: ${fmtRub(s.accruedReinvest)} · Продано: ${s.soldQty} шт (${fmtRub(s.ordersRevenue)})`;
   }
+  if ($('kpi-profit')) {
+    setSignedValue('kpi-profit', s.netProfit);
+    if ($('kpi-profit-sub')) {
+      if (s.opExpenses > 0 || s.extraProfitIncome > 0) {
+        const parts = [`С продаж: ${fmtRub(s.ordersNetProfit)}`];
+        if (s.extraProfitIncome > 0) parts.push(`+ Проч.: ${fmtRub(s.extraProfitIncome)}`);
+        if (s.opExpenses > 0) parts.push(`− Опер.: ${fmtRub(s.opExpenses)}`);
+        $('kpi-profit-sub').textContent = parts.join(' ');
+      } else {
+        $('kpi-profit-sub').textContent = `Продано: ${s.soldQty} шт · Выручка: ${fmtRub(s.ordersRevenue)}`;
+      }
+    }
+  }
 
   if (!$('tab-finance')) return;
 
-  // Верхние 4 KPI во вкладке «Финансы» с прозрачной разбивкой
+  // Если вкладка «Финансы» сейчас скрыта — не пересобираем DOM и селекты впустую, отложим до её открытия
+  if (!isFinanceTabActive() && !opts.forceFinanceRender) {
+    finTabNeedsRender = true;
+    return;
+  }
+  finTabNeedsRender = false;
+
   setSignedValue('fin-kpi-working', s.workingCapital);
   $('fin-kpi-working-sub').textContent =
     `Влож./возвр.: ${fmtRub(s.capitalTopups + s.supplierRefunds)} · Себ.: ${fmtRub(s.soldCogsReturn)} · Реинв.: ${fmtRub(s.accruedReinvest)} − ${fmtRub(s.spentWorking)}`;
@@ -727,7 +800,6 @@ function renderFinance() {
   $('fin-kpi-unfixed').textContent =
     `С продаж: ${fmtRub(s.ordersNetProfit)} − Опер.: ${fmtRub(s.opExpenses)} · К сплиту: ${fmtRub(Math.max(0, s.unfixedProfit))}`;
 
-  // 3 фонда в карточке Сплита
   $('fin-bal-reinvest').textContent = fmtRub(s.accruedReinvest);
   $('fin-bal-reinvest-sub').textContent = 'Переведено в баланс оборотки';
 
@@ -737,7 +809,6 @@ function renderFinance() {
   setSignedValue('fin-bal-other', s.balOther);
   $('fin-bal-other-sub').textContent = `Начислено: ${fmtRub(s.accruedOther)} · Потрачено: ${fmtRub(s.spentOther)}`;
 
-  // Отдельная карточка «Выплата себе»
   $('fin-self-accrued').textContent = fmtRub(s.accruedSelf);
   $('fin-self-paid').textContent = fmtRub(s.selfPaid);
   setSignedValue('fin-self-unpaid', s.unpaidSelf);
@@ -749,9 +820,8 @@ function renderFinance() {
   const fillBtn = $('btn-fin-fill-unpaid');
   if (fillBtn) fillBtn.disabled = s.unpaidSelf <= 0;
 
-  populateSourceSelect(s);
+  populateSourceSelect(s, Boolean(opts.forceSelectRefresh));
 
-  // Кнопки подтягивания старых партий и продаж
   const syncBatchesBtn = $('btn-fin-sync-batches');
   if (syncBatchesBtn) {
     syncBatchesBtn.classList.toggle('hidden', s.unsyncedBatchesCount === 0);
@@ -763,7 +833,6 @@ function renderFinance() {
     syncSalesBtn.textContent = `↻ Подтянуть продажи (${s.unsyncedSoldCount})`;
   }
 
-  // Автоподстановка доступной чистой прибыли в поле фиксации
   const fixInp = $('fin-fix-amount');
   if (s.unfixedProfit > 0) fixInp.max = s.unfixedProfit;
   else fixInp.removeAttribute('max');
@@ -776,9 +845,9 @@ function renderFinance() {
     payInp.placeholder = s.unpaidSelf > 0 ? `Доступно: ${s.unpaidSelf} ₽` : 'Нет остатка';
   }
 
-  populateFilterCategories();
-  updateSplitPreview();
-  updatePayoutButtonState();
+  populateFilterCategories(Boolean(opts.forceSelectRefresh));
+  updateSplitPreview(s);
+  updatePayoutButtonState(s);
   renderFinanceSplitsAndPayoutsHistory();
   renderFinanceTable();
 }
@@ -792,12 +861,12 @@ function renderFinanceSplitsAndPayoutsHistory() {
     ? splits.map(sp => {
       const dateTxt = String(sp.date || '').slice(0, 10);
       return `
-        <div class="fin-split-item">
+        <div class="fin-split-item${sp._pending ? ' pending-card' : ''}">
           <span>
-            <span class="muted">${esc(dateTxt)}</span> · <b>${fmtRub(sp.amount)}</b>
+            <span class="muted">${esc(dateTxt)}</span> · <b>${fmtRub(sp.amount)}</b> ${sp._pending ? '<span class="pending-badge">⏳</span>' : ''}
             <span class="muted">→ Оборот ${fmtRub(sp.reinvest_rub)} / Себе ${fmtRub(sp.self_rub)} / Подушка ${fmtRub(sp.reserve_rub)} / Прочее ${fmtRub(sp.other_rub)}${sp.comment ? ' · ' + esc(sp.comment) : ''}</span>
           </span>
-          <button type="button" class="btn-icon-del" title="Удалить фиксацию" onclick="deleteFinanceSplit('${esc(sp.split_id)}')">🗑️</button>
+          <button type="button" class="btn-icon-del" title="Удалить фиксацию" ${sp._pending ? 'disabled' : ''} onclick="deleteFinanceSplit('${esc(sp.split_id)}')">🗑️</button>
         </div>
       `;
     }).join('')
@@ -807,11 +876,11 @@ function renderFinanceSplitsAndPayoutsHistory() {
     ? payouts.map(sp => {
       const dateTxt = String(sp.date || '').slice(0, 10);
       return `
-        <div class="fin-split-item">
+        <div class="fin-split-item${sp._pending ? ' pending-card' : ''}">
           <span>
-            <span class="muted">${esc(dateTxt)}</span> · <b>${fmtRub(sp.amount)}</b>${sp.comment ? ' · <span class="muted">' + esc(sp.comment) + '</span>' : ''}
+            <span class="muted">${esc(dateTxt)}</span> · <b>${fmtRub(sp.amount)}</b> ${sp._pending ? '<span class="pending-badge">⏳</span>' : ''}${sp.comment ? ' · <span class="muted">' + esc(sp.comment) + '</span>' : ''}
           </span>
-          <button type="button" class="btn-icon-del" title="Удалить выплату" onclick="deleteFinanceSplit('${esc(sp.split_id)}')">🗑️</button>
+          <button type="button" class="btn-icon-del" title="Удалить выплату" ${sp._pending ? 'disabled' : ''} onclick="deleteFinanceSplit('${esc(sp.split_id)}')">🗑️</button>
         </div>
       `;
     }).join('')
@@ -848,8 +917,7 @@ function renderFinanceTable() {
     if (fType && visualType !== fType) return false;
     if (fCat && item.category !== fCat) return false;
     if (fSrc) {
-      if (isTransfer) return false;
-      if (item.type !== 'Расход') return false;
+      if (isTransfer || item.type !== 'Расход') return false;
       const src = normalizeFinSource(item.type, item.source, item.category);
       if (src !== fSrc) return false;
     }
@@ -873,11 +941,13 @@ function renderFinanceTable() {
       const isLinkedSplitTransfer = isTransfer && normFinRef(item.ref_id).startsWith('SPL-');
       const actionCell = isLinkedSplitTransfer
         ? `<span class="muted" title="Удаляется вместе со сплитом ${esc(item.ref_id)}" style="font-size:12px;">🔒</span>`
-        : `<button type="button" class="btn-icon-del" title="Удалить запись" onclick="deleteFinanceEntry('${esc(item.entry_id)}')">🗑️</button>`;
+        : `<button type="button" class="btn-icon-del" title="Удалить запись" ${item._pending ? 'disabled' : ''} onclick="deleteFinanceEntry('${esc(item.entry_id)}')">🗑️</button>`;
+
+      const rowCls = item._pending ? 'pending-row' : (isTransfer ? 'fin-row-transfer' : '');
 
       return `
-        <tr class="${isTransfer ? 'fin-row-transfer' : ''}">
-          <td>${esc(dateTxt)}</td>
+        <tr class="${rowCls}">
+          <td>${esc(dateTxt)} ${item._pending ? '<span class="pending-badge">⏳</span>' : ''}</td>
           <td>${typeBadge}</td>
           <td>${esc(item.category)}</td>
           <td>${sourceBadgeHtml(item)}</td>
@@ -892,53 +962,89 @@ function renderFinanceTable() {
 }
 
 function deleteFinanceEntry(entryId) {
-  if (!confirm(`Удалить финансовую запись ${entryId}?`)) return;
-  sendAction('deleteFinanceEntry', { entry_id: entryId });
+  const row = state.finance.find(x => normFinRef(x.entry_id) === normFinRef(entryId));
+  if (row && row._pending) {
+    toast('Дождитесь сохранения записи в таблице');
+    return;
+  }
+  const actualId = row ? row.entry_id : entryId;
+  openConfirmModal({
+    title: `Удалить запись ${actualId}?`,
+    message: row
+      ? `${row.type} · ${row.category} · ${fmtRub(row.amount)}. Балансы пересчитаются автоматически.`
+      : 'Финансовая запись будет удалена, балансы пересчитаются автоматически.',
+    confirmText: 'Удалить',
+    danger: true,
+    onConfirm: () => sendAction('deleteFinanceEntry', { entry_id: actualId })
+  });
 }
 
 function deleteFinanceSplit(splitId) {
-  if (!confirm(`Удалить запись ${splitId}?\nЕсли это фиксация сплита, связанный перевод реинвеста в оборот тоже откатится.`)) return;
-  sendAction('deleteFinanceSplit', { split_id: splitId });
+  const row = state.financeSplits.find(x => normFinRef(x.split_id) === normFinRef(splitId));
+  if (row && row._pending) {
+    toast('Дождитесь сохранения записи в таблице');
+    return;
+  }
+  const actualId = row ? row.split_id : splitId;
+  const isPayout = row && row.record_type === 'Выплата себе';
+  openConfirmModal({
+    title: `Удалить ${isPayout ? 'выплату' : 'фиксацию'} ${actualId}?`,
+    message: isPayout
+      ? `Выплата себе на сумму ${fmtRub(row.amount)} будет удалена и вернётся в остаток «К выплате».`
+      : 'Если это фиксация сплита, связанный перевод реинвеста в оборот тоже откатится.',
+    confirmText: 'Удалить',
+    danger: true,
+    onConfirm: () => sendAction('deleteFinanceSplit', { split_id: actualId })
+  });
 }
 
-// ================= ИНТЕГРАЦИЯ С APP.JS =================
-const _origRenderAll = renderAll;
-renderAll = function () {
-  _origRenderAll();
-  renderFinance();
-};
-
-const _origRunDemoAction = runDemoAction;
-runDemoAction = function (action, p) {
-  if (FIN_ACTIONS.includes(action)) {
-    return runFinanceDemoAction(action, p);
-  }
-
-  let prevOrd = null;
+// ================= БЕЗОПАСНАЯ РЕГИСТРАЦИЯ В ZALTHOOKS (БЕЗ ПРИВЯЗКИ К ИНДЕКСУ [0]) =================
+function onBeforeCoreAction(action, p) {
   if (action === 'changeOrderStatus' || action === 'deleteOrder') {
     const found = (state.orders || []).find(o => normFinRef(o.order_id) === normFinRef(p.order_id));
-    if (found) prevOrd = { ...found };
+    return found ? { ...found } : null;
   }
+  return null;
+}
 
-  const msg = _origRunDemoAction(action, p);
-
+function onAfterCoreAction(action, p, prevOrd, actionMeta = {}) {
   if (action === 'addBatch' || action === 'editBatch') {
-    const b = action === 'addBatch'
-      ? state.batches[0]
-      : state.batches.find(x => x.batch_id === p.batch_id);
+    const targetId = actionMeta.batchId || (p && p.batch_id) || '';
+    const b = targetId
+      ? (state.batches || []).find(x => normFinRef(x.batch_id) === normFinRef(targetId))
+      : null;
     if (b) demoUpsertAutoBatchExpense(b, 'Китай');
+
+    const updatedIds = Array.isArray(actionMeta.updatedSoldOrderIds) ? actionMeta.updatedSoldOrderIds : [];
+    if (updatedIds.length > 0) {
+      demoRefreshSoldFinanceComments(updatedIds);
+    } else if (action === 'editBatch' && p && p.update_orders) {
+      demoRefreshSoldFinanceComments();
+    }
   } else if (action === 'addRfBatch' || action === 'editRfBatch') {
-    const b = action === 'addRfBatch'
-      ? (state.rfBatches || [])[0]
-      : (state.rfBatches || []).find(x => x.batch_id === p.batch_id);
+    const targetId = actionMeta.batchId || (p && p.batch_id) || '';
+    const b = targetId
+      ? (state.rfBatches || []).find(x => normFinRef(x.batch_id) === normFinRef(targetId))
+      : null;
     if (b) demoUpsertAutoBatchExpense(b, 'РФ');
+
+    const updatedIds = Array.isArray(actionMeta.updatedSoldOrderIds) ? actionMeta.updatedSoldOrderIds : [];
+    if (updatedIds.length > 0) {
+      demoRefreshSoldFinanceComments(updatedIds);
+    } else if (action === 'editRfBatch' && p && p.update_orders) {
+      demoRefreshSoldFinanceComments();
+    }
   } else if (action === 'createOrder') {
-    const created = state.orders && state.orders[0];
+    const targetOrderId = actionMeta.orderId || '';
+    const created = targetOrderId
+      ? (state.orders || []).find(o => normFinRef(o.order_id) === normFinRef(targetOrderId))
+      : null;
     if (created && isSoldStatus(created.status)) {
       demoUpsertAutoSale(created);
     }
   } else if (action === 'changeOrderStatus') {
-    const updated = (state.orders || []).find(o => normFinRef(o.order_id) === normFinRef(p.order_id));
+    const targetOrderId = actionMeta.orderId || (p && p.order_id) || '';
+    const updated = (state.orders || []).find(o => normFinRef(o.order_id) === normFinRef(targetOrderId));
     if (updated && isSoldStatus(updated.status)) {
       demoUpsertAutoSale(updated);
     } else if (prevOrd && isSoldStatus(prevOrd.status)) {
@@ -949,19 +1055,42 @@ runDemoAction = function (action, p) {
       demoRemoveAutoFinance(prevOrd.order_id, 'Продажа');
     }
   }
+}
 
-  return msg;
-};
+function onFinanceTabChange(tabName) {
+  if (tabName === 'finance' && (finTabNeedsRender || !lastSourceSelectSig)) {
+    renderFinance({ forceFinanceRender: true, forceSelectRefresh: !lastSourceSelectSig });
+  }
+}
 
-const _origSetBusy = setBusy;
-setBusy = function (flag) {
-  _origSetBusy(flag);
-  updateSplitPreview();
-  updatePayoutButtonState();
-};
+function onFinanceServerPatch(_targetState, patch) {
+  if (patch && patch.type && patch.type !== 'updateOrderCode') {
+    finTabNeedsRender = true;
+    lastSourceSelectSig = '';
+    lastFilterCatSig = '';
+  }
+}
 
-// ================= СОБЫТИЯ И СТАРТ МОДУЛЯ =================
+ZaltHooks.registerModule('finance', {
+  actions: FIN_ACTIONS,
+  handleAction: runFinanceDemoAction,
+  onRender: renderFinance,
+  onTabChange: onFinanceTabChange,
+  onServerPatch: onFinanceServerPatch,
+  onBusy: () => {
+    if (!isFinanceTabActive()) return;
+    const s = getFinanceSummary();
+    updateSplitPreview(s);
+    updatePayoutButtonState(s);
+  },
+  beforeAction: onBeforeCoreAction,
+  afterAction: onAfterCoreAction
+});
+
 function initFinanceModule() {
+  if (window._financeModuleInited) return;
+  window._financeModuleInited = true;
+
   $('fin-date').value = new Date().toISOString().slice(0, 10);
 
   $('fin-pct-reinvest').value = finPct.reinvest ?? 50;
@@ -969,11 +1098,11 @@ function initFinanceModule() {
   $('fin-pct-reserve').value = finPct.reserve ?? 15;
   $('fin-pct-other').value = finPct.other ?? 5;
 
-  populateEntryCategories();
-  $('fin-type').addEventListener('change', populateEntryCategories);
-  $('fin-category').addEventListener('change', autoSuggestSourceByCategory);
-  $('fin-source').addEventListener('change', updateSourceHint);
-  $('fin-amount').addEventListener('input', updateSourceHint);
+  populateEntryCategories(true);
+  $('fin-type').addEventListener('change', () => populateEntryCategories(false));
+  $('fin-category').addEventListener('change', () => autoSuggestSourceByCategory(false));
+  $('fin-source').addEventListener('change', () => updateSourceHint());
+  $('fin-amount').addEventListener('input', () => updateSourceHint());
 
   ['fin-pct-reinvest', 'fin-pct-self', 'fin-pct-reserve', 'fin-pct-other'].forEach(id => {
     $(id).addEventListener('input', () => {
@@ -983,11 +1112,11 @@ function initFinanceModule() {
     });
   });
 
-  $('fin-fix-amount').addEventListener('input', updateSplitPreview);
-  $('fin-payout-amount').addEventListener('input', updatePayoutButtonState);
+  $('fin-fix-amount').addEventListener('input', () => updateSplitPreview());
+  $('fin-payout-amount').addEventListener('input', () => updatePayoutButtonState());
 
   $('fin-filter-type').addEventListener('change', () => {
-    populateFilterCategories();
+    populateFilterCategories(true);
     renderFinanceTable();
   });
   $('fin-filter-cat').addEventListener('change', renderFinanceTable);
@@ -1000,12 +1129,12 @@ function initFinanceModule() {
     const s = getFinanceSummary();
     if (s.unpaidSelf > 0) {
       $('fin-payout-amount').value = s.unpaidSelf;
-      updatePayoutButtonState();
+      updatePayoutButtonState(s);
       $('fin-payout-amount').focus();
     }
   });
 
-  $('fin-entry-form').addEventListener('submit', async e => {
+  $('fin-entry-form').addEventListener('submit', e => {
     e.preventDefault();
     const type = $('fin-type').value;
     const amount = Math.round(Number($('fin-amount').value) || 0);
@@ -1013,7 +1142,7 @@ function initFinanceModule() {
       toast('Введите сумму больше 0');
       return;
     }
-    const ok = await sendAction('addFinanceEntry', {
+    const ok = sendAction('addFinanceEntry', {
       date: $('fin-date').value,
       type,
       category: $('fin-category').value,
@@ -1030,7 +1159,7 @@ function initFinanceModule() {
     }
   });
 
-  $('fin-split-form').addEventListener('submit', async e => {
+  $('fin-split-form').addEventListener('submit', e => {
     e.preventDefault();
     const pct = readSplitPercents();
     const sum = Math.round((pct.reinvest + pct.self + pct.reserve + pct.other) * 100) / 100;
@@ -1048,7 +1177,7 @@ function initFinanceModule() {
       toast(`Доступно к фиксации только ${fmtRub(Math.max(0, summary.unfixedProfit))} чистой прибыли`);
       return;
     }
-    const ok = await sendAction('fixProfitSplit', {
+    const ok = sendAction('fixProfitSplit', {
       date: new Date().toISOString().slice(0, 10),
       amount,
       pct_reinvest: pct.reinvest,
@@ -1057,12 +1186,10 @@ function initFinanceModule() {
       pct_other: pct.other,
       comment: $('fin-fix-comment').value.trim()
     });
-    if (ok) {
-      $('fin-fix-comment').value = '';
-    }
+    if (ok) $('fin-fix-comment').value = '';
   });
 
-  $('fin-payout-form').addEventListener('submit', async e => {
+  $('fin-payout-form').addEventListener('submit', e => {
     e.preventDefault();
     const summary = getFinanceSummary();
     const amount = Math.round(Number($('fin-payout-amount').value) || 0);
@@ -1074,7 +1201,7 @@ function initFinanceModule() {
       toast(`Доступно к выплате: ${fmtRub(Math.max(0, summary.unpaidSelf))}`);
       return;
     }
-    const ok = await sendAction('addSelfPayout', {
+    const ok = sendAction('addSelfPayout', {
       date: new Date().toISOString().slice(0, 10),
       amount,
       comment: $('fin-payout-comment').value.trim()
@@ -1086,7 +1213,10 @@ function initFinanceModule() {
     }
   });
 
-  renderFinance();
+  // Не дублируем рендер до первичной загрузки loadData()
+  if (window._zaltInitialLoadDone) {
+    renderFinance({ forceSelectRefresh: true });
+  }
 }
 
 initFinanceModule();

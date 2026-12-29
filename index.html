@@ -3,17 +3,52 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f172a">
   <title>ZALT STORE — Учёт и Финансы</title>
-  <link rel="stylesheet" href="style.css">
-  <link rel="stylesheet" href="finance.css">
+  <link rel="icon" type="image/png" href="./favicon.png?v=2">
+  <link rel="apple-touch-icon" sizes="180x180" href="./favicon.png?v=2">
+  <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./finance.css">
+  <style>
+    .brand-logo {
+      width: 38px;
+      height: 38px;
+      flex-shrink: 0;
+      display: block;
+      border-radius: 10px;
+      object-fit: contain;
+      background: transparent;
+    }
+    .brand-badges { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
+    .sync-pill {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
+      background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe;
+    }
+    .sync-pill.warn { background: #fef3c7; color: #92400e; border-color: #fde68a; }
+    .sync-pill.err { background: #fee2e2; color: #991b1b; border-color: #fecaca; cursor: pointer; }
+    .sync-pill.ok { background: #f0fdf4; color: #166534; border-color: #bbf7d0; }
+    .pending-badge {
+      display: inline-block; padding: 1px 6px; border-radius: 999px;
+      font-size: 11px; font-weight: 700; background: #fef3c7; color: #92400e;
+    }
+    .pending-row { opacity: 0.78; }
+    .pending-row td { background: #fffdf5; }
+    .item-card.pending-card { border-style: dashed; border-color: #fcd34d; background: #fffdf5; }
+    .settings-foot-left { display: flex; gap: 6px; flex-wrap: wrap; }
+  </style>
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <span class="logo">📦</span>
+      <img src="./favicon.png?v=2" alt="ZALT STORE" class="brand-logo" width="38" height="38">
       <div>
         <h1>ZALT STORE</h1>
-        <span id="connection-badge" class="badge badge-demo">Демо-режим</span>
+        <div class="brand-badges">
+          <span id="connection-badge" class="badge badge-demo">Демо-режим</span>
+          <span id="sync-status" class="sync-pill hidden"></span>
+        </div>
       </div>
     </div>
     <div class="topbar-actions">
@@ -53,7 +88,7 @@
         <div class="kpi-card accent">
           <span class="kpi-label">Чистая прибыль</span>
           <strong id="kpi-profit" class="kpi-val">0 ₽</strong>
-          <small id="kpi-profit-sub" class="muted">Только по проданным</small>
+          <small id="kpi-profit-sub" class="muted">С учётом опер. расходов</small>
         </div>
       </div>
 
@@ -282,7 +317,6 @@
 
     <!-- 6. ФИНАНСЫ -->
     <section id="tab-finance" class="tab-panel">
-      <!-- 4 базовые цифры -->
       <div class="kpi-grid">
         <div class="kpi-card kpi-card-working">
           <span class="kpi-label">Баланс оборотки</span>
@@ -306,9 +340,7 @@
         </div>
       </div>
 
-      <!-- Две раздельные карточки: Сплит прибыли и Выплата себе -->
       <div class="fin-split-layout">
-        <!-- Карточка 1: Сплит чистой прибыли -->
         <div class="card">
           <div class="card-head">
             <h2>Сплит чистой прибыли</h2>
@@ -349,7 +381,6 @@
             <div id="fin-split-preview" class="preview-pill">Распределение: —</div>
           </form>
 
-          <!-- Остатки фондов (Реинвест уходит в оборотку) -->
           <div class="fin-buckets-grid-3">
             <div class="fin-bucket fin-bucket-reinvest">
               <span class="kpi-label">Реинвест → в оборот</span>
@@ -371,7 +402,6 @@
           <div id="fin-splits-history" class="fin-splits-history"></div>
         </div>
 
-        <!-- Карточка 2: Отдельный блок «Выплата себе» -->
         <div class="card fin-payout-card">
           <div class="card-head">
             <h2>Выплата себе</h2>
@@ -415,7 +445,6 @@
         </div>
       </div>
 
-      <!-- Форма добавления записи в журнал -->
       <div class="card">
         <h2>Добавить операцию</h2>
         <form id="fin-entry-form" class="form-grid">
@@ -457,7 +486,6 @@
         </form>
       </div>
 
-      <!-- Журнал операций -->
       <div class="card">
         <div class="card-head">
           <h2>Журнал доходов и расходов</h2>
@@ -517,6 +545,49 @@
       <div class="barcode-footer">
         <button id="btn-edit-barcode-code" class="btn btn-sm btn-outline" type="button">✏️ Изменить код</button>
         <button id="btn-close-barcode-bottom" class="btn btn-primary" type="button">Готово</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- МОДАЛКА РЕДАКТИРОВАНИЯ КОДА АВИТО (НЕБЛОКИРУЮЩАЯ, С ASCII-ВАЛИДАЦИЕЙ) -->
+  <div id="avito-code-modal" class="modal hidden">
+    <div class="modal-box">
+      <div class="row-between">
+        <h2 id="avito-code-title" style="margin:0;">Код заказа Авито</h2>
+        <button id="btn-close-avito-code" class="btn btn-sm btn-outline" type="button">✕</button>
+      </div>
+      <form id="avito-code-form" style="display:flex; flex-direction:column; gap:12px;">
+        <input id="avito-code-order-id" type="hidden">
+        <label>
+          Код для штрих-кода CODE128 (оставьте пустым, чтобы очистить)
+          <input id="avito-code-input" type="text" placeholder="Только цифры и латиница" autocomplete="off">
+        </label>
+        <small id="avito-code-error" class="hidden" style="color:var(--red); font-weight:600;"></small>
+        <div class="modal-actions">
+          <span></span>
+          <div style="display:flex; gap:8px;">
+            <button id="btn-cancel-avito-code" class="btn btn-outline" type="button">Отмена</button>
+            <button id="btn-save-avito-code" class="btn btn-primary" type="submit">Сохранить</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- УНИВЕРСАЛЬНАЯ МОДАЛКА ПОДТВЕРЖДЕНИЯ (ВМЕСТО НАТИВНОГО CONFIRM) -->
+  <div id="confirm-modal" class="modal hidden">
+    <div class="modal-box">
+      <div class="row-between">
+        <h2 id="confirm-modal-title" style="margin:0;">Подтвердите действие</h2>
+        <button id="btn-close-confirm" class="btn btn-sm btn-outline" type="button">✕</button>
+      </div>
+      <p id="confirm-modal-msg" class="muted" style="margin:0;"></p>
+      <div class="modal-actions">
+        <span></span>
+        <div style="display:flex; gap:8px;">
+          <button id="btn-cancel-confirm" class="btn btn-outline" type="button">Отмена</button>
+          <button id="btn-ok-confirm" class="btn btn-danger" type="button">Удалить</button>
+        </div>
       </div>
     </div>
   </div>
@@ -667,7 +738,10 @@
         <input id="set-api-key" type="password" placeholder="avito2026">
       </label>
       <div class="modal-actions">
-        <button id="btn-reset-demo" class="btn btn-ghost" type="button">Сбросить демо</button>
+        <div class="settings-foot-left">
+          <button id="btn-reset-demo" class="btn btn-ghost" type="button">Сбросить демо</button>
+          <button id="btn-verify-schema" class="btn btn-ghost hidden" type="button">Проверить схему</button>
+        </div>
         <div style="display:flex; gap:8px;">
           <button id="btn-close-settings" class="btn btn-outline" type="button">Закрыть</button>
           <button id="btn-save-settings" class="btn btn-primary" type="button">Сохранить</button>
@@ -679,7 +753,7 @@
   <div id="toast" class="toast hidden"></div>
 
   <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js"></script>
-  <script src="app.js"></script>
-  <script src="finance.js"></script>
+  <script src="./app.js"></script>
+  <script src="./finance.js"></script>
 </body>
 </html>
